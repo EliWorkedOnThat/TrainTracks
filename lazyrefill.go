@@ -1,4 +1,4 @@
-package lazyrefill
+package traintracks
 
 import (
 	"errors"
@@ -61,7 +61,7 @@ func isFinite(f float64) bool {
 }
 
 // New returns a RateLimiter, or an error if config is invalid.
-func New(config Config) (*RateLimiter, error) {
+func NewLazyRefill(config Config) (*RateLimiter, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
