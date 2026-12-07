@@ -80,3 +80,15 @@ func New(config Config) (*RateLimiter, error) {
 		lastRefill: time.Now(),
 	}, nil
 }
+
+// Refill Tokens
+func (rl *RateLimiter) refill(now time.Time) {
+	elapsed := now.Sub(rl.lastRefill)
+	if elapsed <= 0 {
+		return // clock went backwards (or no time passed): nothing to add
+	}
+
+	earned := elapsed.Seconds() * rl.refillRate
+	rl.tokens = min(rl.tokens+earned, rl.capacity)
+	rl.lastRefill = now
+}
