@@ -92,3 +92,17 @@ func (rl *RateLimiter) refill(now time.Time) {
 	rl.tokens = min(rl.tokens+earned, rl.capacity)
 	rl.lastRefill = now
 }
+
+// Allow reports whether a request may go ahead right now. Locking System.
+func (rl *RateLimiter) Allow() bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	rl.refill(time.Now()) //Continuously refill tokens and subtract them per usage
+
+	if rl.tokens >= 1 {
+		rl.tokens--
+		return true
+	}
+	return false
+}
