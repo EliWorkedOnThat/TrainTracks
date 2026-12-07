@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// ErrInvalidTimeframe is returned by NewFixedWindow for a timeframe <= 0.
 // ErrInvalidCapacity is shared with the token bucket (lazyrefill.go).
 var ErrInvalidTimeframe = errors.New("traintracks: timeframe must be greater than 0")
 
@@ -50,4 +51,26 @@ func NewFixedWindow(config FixedWindowConfig) (*FixedWindow, error) {
 		capacity:  config.Capacity,
 		lastframe: time.Now(),
 	}, nil
+}
+
+// Allow reports whether a request may proceed in the current window.
+func (fw *FixedWindow) Allow() bool {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+
+	now := time.Now()
+	elapsed := now.Sub(fw.lastframe)
+
+	// Window over: jump ahead by every whole window that passed.
+	if elapsed >= fw.timeframe {
+		fw.lastframe = fw.lastframe.Add(elapsed.Truncate(fw.timeframe))
+		fw.requestcount = 0
+	}
+
+	if fw.requestcount >= fw.capacity {
+		return false
+	}
+
+	fw.requestcount++
+	return true
 }
