@@ -4,6 +4,7 @@ package traintracks
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -11,8 +12,8 @@ import (
 // Errors returned by New when the Config is invalid.
 // Callers can check for them with errors.Is.
 var (
-	ErrInvalidCapacity          = errors.New("traintracks: capacity must be greater than 0")
-	ErrInvalidRefillRate        = errors.New("traintracks: refill rate must be greater than 0")
+	ErrInvalidCapacity          = errors.New("traintracks: capacity must be a finite number greater than 0")
+	ErrInvalidRefillRate        = errors.New("traintracks: refill rate must be a finite number greater than 0")
 	ErrInvalidCooldown          = errors.New("traintracks: cooldown duration must not be negative")
 	ErrInvalidInitialTokenCount = errors.New("traintracks: initial token count must be between 0 and capacity")
 )
@@ -20,19 +21,19 @@ var (
 // Rate Limiter Structure
 type RateLimiter struct {
 	mu            sync.Mutex
-	capacity      int
-	tokens        int
-	refillRate    int
+	capacity      float64
+	tokens        float64
+	refillRate    float64
 	cooldown      time.Duration
 	cooldownUntil time.Time
 	lastRefill    time.Time
 }
 
 type Config struct {
-	Capacity          int
-	RefillRate        int
+	Capacity          float64
+	RefillRate        float64
 	CooldownDuration  time.Duration
-	InitialTokenCount int
+	InitialTokenCount float64
 }
 
 // Functions / Constructor Functions
@@ -42,20 +43,26 @@ type Config struct {
 func (c Config) validate() error {
 	var errs []error
 
-	if c.Capacity <= 0 {
-		errs = append(errs, fmt.Errorf("%w (got %d)", ErrInvalidCapacity, c.Capacity))
+	if !isFinite(c.Capacity) || c.Capacity <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %g)", ErrInvalidCapacity, c.Capacity))
 	}
-	if c.RefillRate <= 0 {
-		errs = append(errs, fmt.Errorf("%w (got %d)", ErrInvalidRefillRate, c.RefillRate))
+	if !isFinite(c.RefillRate) || c.RefillRate <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %g)", ErrInvalidRefillRate, c.RefillRate))
 	}
 	if c.CooldownDuration < 0 {
 		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidCooldown, c.CooldownDuration))
 	}
-	if c.InitialTokenCount < 0 || c.InitialTokenCount > c.Capacity {
-		errs = append(errs, fmt.Errorf("%w (got %d, capacity %d)", ErrInvalidInitialTokenCount, c.InitialTokenCount, c.Capacity))
+	if !isFinite(c.InitialTokenCount) || c.InitialTokenCount < 0 || c.InitialTokenCount > c.Capacity {
+		errs = append(errs, fmt.Errorf("%w (got %g, capacity %g)", ErrInvalidInitialTokenCount, c.InitialTokenCount, c.Capacity))
 	}
 
 	return errors.Join(errs...) // nil when errs is empty
+}
+
+// isFinite reports whether f is a real number (not NaN or +/-Inf).
+// NaN fails every comparison, so without this check NaN would pass "<= 0".
+func isFinite(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 // New creates a RateLimiter from config. It returns an error if any
