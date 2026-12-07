@@ -1,6 +1,5 @@
 package traintracks
 
-//Imports
 import (
 	"errors"
 	"fmt"
@@ -9,8 +8,7 @@ import (
 	"time"
 )
 
-// Errors returned by New when the Config is invalid.
-// Callers can check for them with errors.Is.
+// Errors returned by New for an invalid Config. Check with errors.Is.
 var (
 	ErrInvalidCapacity          = errors.New("traintracks: capacity must be a finite number greater than 0")
 	ErrInvalidRefillRate        = errors.New("traintracks: refill rate must be a finite number greater than 0")
@@ -18,7 +16,7 @@ var (
 	ErrInvalidInitialTokenCount = errors.New("traintracks: initial token count must be between 0 and capacity")
 )
 
-// Rate Limiter Structure
+// RateLimiter is a token bucket rate limiter. Safe for concurrent use.
 type RateLimiter struct {
 	mu            sync.Mutex
 	capacity      float64
@@ -29,17 +27,15 @@ type RateLimiter struct {
 	lastRefill    time.Time
 }
 
+// Config configures a RateLimiter.
 type Config struct {
-	Capacity          float64
-	RefillRate        float64
-	CooldownDuration  time.Duration
-	InitialTokenCount float64
+	Capacity          float64       // max tokens (largest burst)
+	RefillRate        float64       // tokens added per second
+	CooldownDuration  time.Duration // lockout after running out; 0 = none
+	InitialTokenCount float64       // tokens at start, 0 to Capacity
 }
 
-// Functions / Constructor Functions
-
-// validate checks every field of the Config and returns all problems found,
-// joined into a single error, or nil if the Config is valid.
+// validate returns all problems with c joined into one error, or nil.
 func (c Config) validate() error {
 	var errs []error
 
@@ -56,17 +52,15 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf("%w (got %g, capacity %g)", ErrInvalidInitialTokenCount, c.InitialTokenCount, c.Capacity))
 	}
 
-	return errors.Join(errs...) // nil when errs is empty
+	return errors.Join(errs...) // nil if errs is empty
 }
 
-// isFinite reports whether f is a real number (not NaN or +/-Inf).
-// NaN fails every comparison, so without this check NaN would pass "<= 0".
+// isFinite rejects NaN and ±Inf. NaN would otherwise pass "<= 0" checks.
 func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
-// New creates a RateLimiter from config. It returns an error if any
-// field of config is invalid.
+// New returns a RateLimiter, or an error if config is invalid.
 func New(config Config) (*RateLimiter, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
@@ -81,11 +75,12 @@ func New(config Config) (*RateLimiter, error) {
 	}, nil
 }
 
-// Refill Tokens
+// refill adds tokens earned since lastRefill, capped at capacity.
+// Caller must hold rl.mu.
 func (rl *RateLimiter) refill(now time.Time) {
 	elapsed := now.Sub(rl.lastRefill)
 	if elapsed <= 0 {
-		return // clock went backwards (or no time passed): nothing to add
+		return // clock went backwards
 	}
 
 	earned := elapsed.Seconds() * rl.refillRate
@@ -93,16 +88,44 @@ func (rl *RateLimiter) refill(now time.Time) {
 	rl.lastRefill = now
 }
 
-// Allow reports whether a request may go ahead right now. Locking System.
+// Allow reports whether a request may proceed, using one token if so.
+// Running out of tokens starts a cooldown that rejects all requests
+// until it ends. Tokens keep refilling during the cooldown.
 func (rl *RateLimiter) Allow() bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	rl.refill(time.Now()) //Continuously refill tokens and subtract them per usage
+	now := time.Now()
+	rl.refill(now)
+
+	// Checked before the cooldown is set, so rejections don't extend it.
+	if now.Before(rl.cooldownUntil) {
+		return false
+	}
 
 	if rl.tokens >= 1 {
 		rl.tokens--
 		return true
 	}
+
+	rl.cooldownUntil = now.Add(rl.cooldown)
 	return false
+}
+
+// InCooldown reports whether the limiter is in a cooldown.
+// For info only (logs, metrics): use Allow to decide whether to proceed.
+func (rl *RateLimiter) InCooldown() bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	return time.Now().Before(rl.cooldownUntil)
+}
+
+// CooldownRemaining returns the time left in the cooldown, or 0 if none.
+// Useful for a Retry-After header.
+func (rl *RateLimiter) CooldownRemaining() time.Duration {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	return max(time.Until(rl.cooldownUntil), 0)
 }
