@@ -1,1 +1,53 @@
 package traintracks
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// ErrInvalidCapacity is shared with the token bucket (lazyrefill.go).
+var ErrInvalidTimeframe = errors.New("traintracks: timeframe must be greater than 0")
+
+// FixedWindow is a fixed window rate limiter. Safe for concurrent use.
+type FixedWindow struct {
+	mu           sync.Mutex
+	timeframe    time.Duration
+	lastframe    time.Time
+	requestcount int
+	capacity     int
+}
+
+// FixedWindowConfig configures a FixedWindow.
+type FixedWindowConfig struct {
+	Timeframe time.Duration // length of each window
+	Capacity  int           // max requests per window
+}
+
+// validate returns all problems with c joined into one error, or nil.
+func (c FixedWindowConfig) validate() error {
+	var errs []error
+
+	if c.Timeframe <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidTimeframe, c.Timeframe))
+	}
+	if c.Capacity <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %d)", ErrInvalidCapacity, c.Capacity))
+	}
+
+	return errors.Join(errs...)
+}
+
+// NewFixedWindow returns a FixedWindow, or an error if config is invalid.
+func NewFixedWindow(config FixedWindowConfig) (*FixedWindow, error) {
+	if err := config.validate(); err != nil {
+		return nil, err
+	}
+
+	return &FixedWindow{
+		timeframe: config.Timeframe,
+		capacity:  config.Capacity,
+		lastframe: time.Now(),
+	}, nil
+}
