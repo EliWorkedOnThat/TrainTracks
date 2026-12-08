@@ -18,7 +18,7 @@ if !limiter.Allow() {
 ## Install
 
 ```sh
-go get github.com/EliWorkedOnThat/traintracks
+go get github.com/EliWorkedOnThat/TrainTracks
 ```
 
 Requires Go 1.26 or later.
