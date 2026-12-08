@@ -1,0 +1,93 @@
+package traintracks
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// Errors returned by NewTrafficLight for an invalid TrafficLightConfig. Check with errors.Is.
+// ErrInvalidCapacity is shared.
+var (
+	ErrInvalidGreenTime = errors.New("traintracks: green time must be greater than 0")
+	ErrInvalidRedTime   = errors.New("traintracks: red time must be greater than 0")
+)
+
+// TrafficLight is a traffic light rate limiter: it allows up to capacity
+// requests while green, rejects all while red, then repeats.
+// Safe for concurrent use.
+type TrafficLight struct {
+	mu         sync.Mutex
+	capacity   int
+	greenTime  time.Duration
+	redTime    time.Duration
+	cycleStart time.Time // start of the current green phase
+	count      int       // requests allowed this green phase
+}
+
+// TrafficLightConfig configures a TrafficLight.
+type TrafficLightConfig struct {
+	Capacity  int           // max requests per green phase
+	GreenTime time.Duration // how long requests are allowed
+	RedTime   time.Duration // how long all requests are rejected
+}
+
+// validate returns all problems with c joined into one error, or nil.
+func (c TrafficLightConfig) validate() error {
+	var errs []error
+
+	if c.Capacity <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %d)", ErrInvalidCapacity, c.Capacity))
+	}
+	if c.GreenTime <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidGreenTime, c.GreenTime))
+	}
+	if c.RedTime <= 0 {
+		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidRedTime, c.RedTime))
+	}
+
+	return errors.Join(errs...)
+}
+
+// NewTrafficLight returns a TrafficLight starting at green, or an error if config is invalid.
+func NewTrafficLight(config TrafficLightConfig) (*TrafficLight, error) {
+	if err := config.validate(); err != nil {
+		return nil, err
+	}
+
+	return &TrafficLight{
+		capacity:   config.Capacity,
+		greenTime:  config.GreenTime,
+		redTime:    config.RedTime,
+		cycleStart: time.Now(),
+	}, nil
+}
+
+// Allow reports whether a request may proceed: only while green,
+// and at most capacity times per green phase.
+func (tl *TrafficLight) Allow() bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	now := time.Now()
+	cycle := tl.greenTime + tl.redTime
+	elapsed := now.Sub(tl.cycleStart)
+
+	if elapsed >= cycle {
+		tl.cycleStart = tl.cycleStart.Add(elapsed.Truncate(cycle))
+		tl.count = 0
+		elapsed = now.Sub(tl.cycleStart)
+	}
+
+	if elapsed >= tl.greenTime {
+		return false
+	}
+
+	if tl.count >= tl.capacity {
+		return false
+	}
+
+	tl.count++
+	return true
+}

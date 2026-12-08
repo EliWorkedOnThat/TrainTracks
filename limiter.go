@@ -13,4 +13,5 @@ var (
 	_ Limiter = (*SlidingWindow)(nil)
 	_ Limiter = (*SlidingWindowCounter)(nil)
 	_ Limiter = (*LeakyBucket)(nil)
+	_ Limiter = (*TrafficLight)(nil)
 )
