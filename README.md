@@ -1,6 +1,6 @@
 # TrainTracks
 
-Rate limiting for Go: four algorithms behind one small interface, per-client limits, and HTTP middleware.
+Rate limiting for Go: five algorithms behind one small interface, per-client limits, and HTTP middleware.
 
 > **Status:** pre-v1. The API may change before the first tagged release.
 
@@ -32,9 +32,10 @@ Every limiter has one method, `Allow() bool`, and satisfies the `Limiter` interf
 | Token bucket | `NewTokenBucket` | Constant | Allows bursts up to `Capacity`, then a steady `RefillRate` per second. Optional cooldown. |
 | Fixed window | `NewFixedWindow` | Constant | Counts requests per window. Simplest, but a client can get up to 2× `Capacity` across a window boundary. |
 | Sliding window log | `NewSlidingWindow` | One timestamp per allowed request (up to `Capacity`) | Exact: never more than `Capacity` in any `Window`. |
+| Leaky bucket | `NewLeakyBucket` | Constant | Each request adds one unit to a bucket that drains at `LeakRate` per second. Rejects when it would overflow `Capacity`. |
 | Sliding window counter | `NewSlidingWindowCounter` | Constant | Close approximation of the sliding log, using two counters. Assumes the previous window's requests were evenly spread. |
 
-**Which one?** Start with the **sliding window counter**: it's smooth and cheap. Use the **token bucket** if you want to allow short bursts, the **sliding window log** if you need an exact limit and `Capacity` is small, and the **fixed window** if you want the simplest behavior to reason about.
+**Which one?** Start with the **sliding window counter**: it's smooth and cheap. Use the **token bucket** or **leaky bucket** if you want to allow short bursts at a steady long-run rate, the **sliding window log** if you need an exact limit and `Capacity` is small, and the **fixed window** if you want the simplest behavior to reason about.
 
 ### Token bucket
 
@@ -50,6 +51,19 @@ tb, err := traintracks.NewTokenBucket(traintracks.TokenBucketConfig{
 - `InitialTokenCount` defaults to 0, so the bucket **starts empty** unless you set it.
 - With `CooldownDuration` set, running out of tokens rejects every request until the cooldown ends. Tokens keep refilling during it. `0` turns cooldowns off.
 - `tb.CooldownRemaining()` returns the time left, which is useful for a `Retry-After` header. `tb.InCooldown()` reports whether one is active.
+
+### Leaky bucket
+
+```go
+lb, err := traintracks.NewLeakyBucket(traintracks.LeakyBucketConfig{
+	Capacity: 10, // bucket size (largest burst)
+	LeakRate: 2,  // units drained per second (long-run rate)
+})
+```
+
+- The bucket **starts empty**, so a new client can make `Capacity` requests at once before the limit kicks in.
+- This is the "meter" version: a request that would overflow is rejected right away, not queued.
+- It behaves like a token bucket that starts full with no cooldown. Pick whichever model is easier for you to think about.
 
 ### Fixed window
 
@@ -104,7 +118,7 @@ pc.Allow("user_99") // a separate limit for user_99
 
 `IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. A client may stay in memory for up to twice `IdleTimeout`.
 
-> **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill the bucket fully, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
+> **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill (or drain) the bucket fully, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
 
 > **Check your config.** `NewLimiter` can't return an error, so the example above ignores it. If the config were invalid, `l` would be nil and `Allow` would panic. Since the config is the same every time, create one limiter with it at startup and check the error there.
 
@@ -155,9 +169,10 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 
 | Error | Cause |
 |---|---|
-| `ErrInvalidCapacity` | `Capacity` is 0 or less (or NaN/Inf for the token bucket) |
+| `ErrInvalidCapacity` | `Capacity` is 0 or less (or NaN/Inf for the token and leaky buckets) |
 | `ErrInvalidTimeframe` | `Timeframe` or `Window` is 0 or less |
 | `ErrInvalidRefillRate` | `RefillRate` is 0 or less, NaN, or Inf |
+| `ErrInvalidLeakRate` | `LeakRate` is 0 or less, NaN, or Inf |
 | `ErrInvalidCooldown` | `CooldownDuration` is negative |
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |

@@ -52,3 +52,32 @@ func NewLeakyBucket(config LeakyBucketConfig) (*LeakyBucket, error) {
 		lastLeak: time.Now(),
 	}, nil
 }
+
+// leak drains water lost since lastLeak, never below 0.
+// Caller must hold lb.mu.
+func (lb *LeakyBucket) leak(now time.Time) {
+	elapsed := now.Sub(lb.lastLeak)
+	if elapsed <= 0 {
+		return // clock went backwards
+	}
+
+	leaked := elapsed.Seconds() * lb.leakRate
+	lb.level = max(lb.level-leaked, 0)
+	lb.lastLeak = now
+}
+
+// Allow reports whether a request may proceed, adding one unit of water
+// if so. Rejects when one more unit would overflow the bucket.
+func (lb *LeakyBucket) Allow() bool {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	lb.leak(time.Now())
+
+	if lb.level+1 > lb.capacity {
+		return false
+	}
+
+	lb.level++
+	return true
+}
