@@ -11,4 +11,5 @@ var (
 	_ Limiter = (*RateLimiter)(nil)
 	_ Limiter = (*FixedWindow)(nil)
 	_ Limiter = (*SlidingWindow)(nil)
+	_ Limiter = (*SlidingWindowCounter)(nil)
 )

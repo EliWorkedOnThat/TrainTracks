@@ -50,3 +50,36 @@ func NewSlidingWindowCounter(config SlidingWindowCounterConfig) (*SlidingWindowC
 		windowStart: time.Now(),
 	}, nil
 }
+
+// Allow reports whether a request may proceed, estimating the count over
+// the last full window from the current and previous window counts.
+func (swc *SlidingWindowCounter) Allow() bool {
+	swc.mu.Lock()
+	defer swc.mu.Unlock()
+
+	now := time.Now()
+	elapsed := now.Sub(swc.windowStart)
+
+	// Window over: roll the counts forward.
+	if elapsed >= swc.window {
+		if elapsed >= 2*swc.window {
+			swc.lastWindowRequests = 0 // 2+ windows passed: previous window was empty
+		} else {
+			swc.lastWindowRequests = swc.currentWindowRequests // current becomes previous
+		}
+		swc.currentWindowRequests = 0
+		swc.windowStart = swc.windowStart.Add(elapsed.Truncate(swc.window))
+		elapsed = now.Sub(swc.windowStart)
+	}
+
+	// Share of the previous window still inside the sliding window.
+	fraction := float64(elapsed) / float64(swc.window)
+	estimate := float64(swc.lastWindowRequests)*(1-fraction) + float64(swc.currentWindowRequests)
+
+	if estimate >= float64(swc.capacity) {
+		return false
+	}
+
+	swc.currentWindowRequests++
+	return true
+}
