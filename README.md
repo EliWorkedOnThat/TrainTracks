@@ -1,6 +1,6 @@
 # TrainTracks
 
-Rate limiting for Go: five algorithms behind one small interface, per-client limits, and HTTP middleware.
+Rate limiting for Go: six algorithms behind one small interface, per-client limits, and HTTP middleware.
 
 > **Status:** pre-v1. The API may change before the first tagged release.
 
@@ -34,8 +34,9 @@ Every limiter has one method, `Allow() bool`, and satisfies the `Limiter` interf
 | Sliding window log | `NewSlidingWindow` | One timestamp per allowed request (up to `Capacity`) | Exact: never more than `Capacity` in any `Window`. |
 | Leaky bucket | `NewLeakyBucket` | Constant | Each request adds one unit to a bucket that drains at `LeakRate` per second. Rejects when it would overflow `Capacity`. |
 | Sliding window counter | `NewSlidingWindowCounter` | Constant | Close approximation of the sliding log, using two counters. Assumes the previous window's requests were evenly spread. |
+| Traffic light | `NewTrafficLight` | Constant | Repeats a cycle: up to `Capacity` requests during `GreenTime`, then none during `RedTime`. |
 
-**Which one?** Start with the **sliding window counter**: it's smooth and cheap. Use the **token bucket** or **leaky bucket** if you want to allow short bursts at a steady long-run rate, the **sliding window log** if you need an exact limit and `Capacity` is small, and the **fixed window** if you want the simplest behavior to reason about.
+**Which one?** Start with the **sliding window counter**: it's smooth and cheap. Use the **token bucket** or **leaky bucket** if you want to allow short bursts at a steady long-run rate, the **sliding window log** if you need an exact limit and `Capacity` is small, the **fixed window** if you want the simplest behavior to reason about, and the **traffic light** if you want requests to pause completely on a schedule.
 
 ### Token bucket
 
@@ -94,6 +95,20 @@ swc, err := traintracks.NewSlidingWindowCounter(traintracks.SlidingWindowCounter
 })
 ```
 
+### Traffic light
+
+```go
+tl, err := traintracks.NewTrafficLight(traintracks.TrafficLightConfig{
+	Capacity:  100,              // max requests per green phase
+	GreenTime: 50 * time.Second, // requests allowed
+	RedTime:   10 * time.Second, // all requests rejected
+})
+```
+
+- The light **starts green** when it's created, and the cycle stays on that schedule even when no requests arrive.
+- **One shared light:** every client sees the same green and red, so when it turns green, everyone who was waiting arrives at once.
+- **Inside `PerClient`:** each client gets its own light, and its cycle starts at that client's first request. Set `IdleTimeout` to at least `GreenTime + RedTime`.
+
 ## Per-client limits
 
 Each algorithm limits a single stream of requests. To give every client its own limit, wrap one in `PerClient`:
@@ -118,7 +133,7 @@ pc.Allow("user_99") // a separate limit for user_99
 
 `IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. A client may stay in memory for up to twice `IdleTimeout`.
 
-> **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill (or drain) the bucket fully, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
+> **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill (or drain) the bucket fully, a full green + red cycle, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
 
 > **Check your config.** `NewLimiter` can't return an error, so the example above ignores it. If the config were invalid, `l` would be nil and `Allow` would panic. Since the config is the same every time, create one limiter with it at startup and check the error there.
 
@@ -173,6 +188,8 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrInvalidTimeframe` | `Timeframe` or `Window` is 0 or less |
 | `ErrInvalidRefillRate` | `RefillRate` is 0 or less, NaN, or Inf |
 | `ErrInvalidLeakRate` | `LeakRate` is 0 or less, NaN, or Inf |
+| `ErrInvalidGreenTime` | `GreenTime` is 0 or less |
+| `ErrInvalidRedTime` | `RedTime` is 0 or less |
 | `ErrInvalidCooldown` | `CooldownDuration` is negative |
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
