@@ -86,6 +86,7 @@ Each algorithm limits a single stream of requests. To give every client its own 
 
 ```go
 pc, err := traintracks.NewPerClient(traintracks.PerClientConfig{
+	IdleTimeout: time.Hour, // forget clients idle this long (0 = never)
 	NewLimiter: func() traintracks.Limiter {
 		l, _ := traintracks.NewSlidingWindowCounter(traintracks.SlidingWindowCounterConfig{
 			Window:   time.Minute,
@@ -100,6 +101,10 @@ pc.Allow("user_99") // a separate limit for user_99
 ```
 
 `NewLimiter` is called the first time each key is seen. A key can be anything: an IP, a user ID, an API key.
+
+`IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. A client may stay in memory for up to twice `IdleTimeout`.
+
+> **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill the bucket fully, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
 
 > **Check your config.** `NewLimiter` can't return an error, so the example above ignores it. If the config were invalid, `l` would be nil and `Allow` would panic. Since the config is the same every time, create one limiter with it at startup and check the error there.
 
@@ -156,10 +161,11 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrInvalidCooldown` | `CooldownDuration` is negative |
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
+| `ErrInvalidIdleTimeout` | `PerClientConfig.IdleTimeout` is negative |
 
 ## Known limitations
 
-- **`PerClient` never forgets a client.** Each new key adds a limiter that stays in memory, so a server seeing many distinct IPs will grow over time. Idle cleanup is planned.
+- **`PerClient` keeps every client by default.** With `IdleTimeout` at 0, each new key adds a limiter that stays in memory. Set `IdleTimeout` for long-running servers.
 - **No `Retry-After` header** on 429 responses yet.
 
 ## License

@@ -2,23 +2,37 @@ package traintracks
 
 import (
 	"errors"
+	"fmt"
 	"sync"
+	"time"
 )
 
-// ErrNilNewLimiter is returned by NewPerClient when NewLimiter is nil.
-var ErrNilNewLimiter = errors.New("traintracks: NewLimiter must not be nil")
+// Errors returned by NewPerClient for an invalid PerClientConfig. Check with errors.Is.
+var (
+	ErrNilNewLimiter      = errors.New("traintracks: NewLimiter must not be nil")
+	ErrInvalidIdleTimeout = errors.New("traintracks: idle timeout must not be negative")
+)
 
 // PerClient gives each client (IP, client ID, ...) its own Limiter.
 // Safe for concurrent use.
 type PerClient struct {
-	mu         sync.Mutex
-	clients    map[string]Limiter
-	newLimiter func() Limiter
+	mu          sync.Mutex
+	clients     map[string]*clientEntry
+	newLimiter  func() Limiter
+	idleTimeout time.Duration
+	lastSweep   time.Time // when idle clients were last removed
+}
+
+// clientEntry is one client's limiter and when it last made a request.
+type clientEntry struct {
+	limiter  Limiter
+	lastSeen time.Time
 }
 
 // PerClientConfig configures a PerClient.
 type PerClientConfig struct {
-	NewLimiter func() Limiter // builds a fresh limiter for each new client
+	NewLimiter  func() Limiter // builds a fresh limiter for each new client
+	IdleTimeout time.Duration  // forget clients idle this long; 0 = never
 }
 
 // validate returns all problems with c joined into one error, or nil.
@@ -27,6 +41,10 @@ func (c PerClientConfig) validate() error {
 
 	if c.NewLimiter == nil {
 		errs = append(errs, ErrNilNewLimiter)
+	}
+
+	if c.IdleTimeout < 0 {
+		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidIdleTimeout, c.IdleTimeout))
 	}
 
 	return errors.Join(errs...)
@@ -39,8 +57,10 @@ func NewPerClient(config PerClientConfig) (*PerClient, error) {
 	}
 
 	return &PerClient{
-		clients:    make(map[string]Limiter),
-		newLimiter: config.NewLimiter,
+		clients:     make(map[string]*clientEntry),
+		newLimiter:  config.NewLimiter,
+		idleTimeout: config.IdleTimeout,
+		lastSweep:   time.Now(),
 	}, nil
 }
 
@@ -50,11 +70,31 @@ func (pc *PerClient) Allow(key string) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 
-	l, ok := pc.clients[key]
+	now := time.Now()
+	pc.sweep(now)
+
+	e, ok := pc.clients[key]
 	if !ok {
-		l = pc.newLimiter()
-		pc.clients[key] = l
+		e = &clientEntry{limiter: pc.newLimiter()}
+		pc.clients[key] = e
+	}
+	e.lastSeen = now
+
+	return e.limiter.Allow()
+}
+
+// sweep removes clients idle for at least idleTimeout. It runs at most
+// once per idleTimeout, so a client may linger up to twice that long.
+// Caller must hold pc.mu.
+func (pc *PerClient) sweep(now time.Time) {
+	if pc.idleTimeout == 0 || now.Sub(pc.lastSweep) < pc.idleTimeout {
+		return
 	}
 
-	return l.Allow()
+	for key, e := range pc.clients {
+		if now.Sub(e.lastSeen) >= pc.idleTimeout {
+			delete(pc.clients, key) // safe while ranging
+		}
+	}
+	pc.lastSweep = now
 }
