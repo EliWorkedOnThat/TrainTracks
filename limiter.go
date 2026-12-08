@@ -8,7 +8,7 @@ type Limiter interface {
 
 // Compile-time checks that each algorithm satisfies Limiter.
 var (
-	_ Limiter = (*RateLimiter)(nil)
+	_ Limiter = (*TokenBucket)(nil)
 	_ Limiter = (*FixedWindow)(nil)
 	_ Limiter = (*SlidingWindow)(nil)
 	_ Limiter = (*SlidingWindowCounter)(nil)

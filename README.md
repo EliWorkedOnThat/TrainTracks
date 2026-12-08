@@ -1,0 +1,167 @@
+# TrainTracks
+
+Rate limiting for Go: four algorithms behind one small interface, per-client limits, and HTTP middleware.
+
+> **Status:** pre-v1. The API may change before the first tagged release.
+
+```go
+limiter, _ := traintracks.NewFixedWindow(traintracks.FixedWindowConfig{
+	Timeframe: time.Minute,
+	Capacity:  100,
+})
+
+if !limiter.Allow() {
+	// too many requests
+}
+```
+
+## Install
+
+```sh
+go get github.com/EliWorkedOnThat/traintracks
+```
+
+Requires Go 1.26 or later.
+
+## Algorithms
+
+Every limiter has one method, `Allow() bool`, and satisfies the `Limiter` interface. They are all safe for concurrent use.
+
+| Algorithm | Constructor | Memory | Behavior |
+|---|---|---|---|
+| Token bucket | `NewTokenBucket` | Constant | Allows bursts up to `Capacity`, then a steady `RefillRate` per second. Optional cooldown. |
+| Fixed window | `NewFixedWindow` | Constant | Counts requests per window. Simplest, but a client can get up to 2× `Capacity` across a window boundary. |
+| Sliding window log | `NewSlidingWindow` | One timestamp per allowed request (up to `Capacity`) | Exact: never more than `Capacity` in any `Window`. |
+| Sliding window counter | `NewSlidingWindowCounter` | Constant | Close approximation of the sliding log, using two counters. Assumes the previous window's requests were evenly spread. |
+
+**Which one?** Start with the **sliding window counter**: it's smooth and cheap. Use the **token bucket** if you want to allow short bursts, the **sliding window log** if you need an exact limit and `Capacity` is small, and the **fixed window** if you want the simplest behavior to reason about.
+
+### Token bucket
+
+```go
+tb, err := traintracks.NewTokenBucket(traintracks.TokenBucketConfig{
+	Capacity:          10,              // largest burst
+	RefillRate:        2,               // tokens added per second
+	InitialTokenCount: 10,              // start full (0 = start empty)
+	CooldownDuration:  5 * time.Second, // optional: lockout after running out
+})
+```
+
+- `InitialTokenCount` defaults to 0, so the bucket **starts empty** unless you set it.
+- With `CooldownDuration` set, running out of tokens rejects every request until the cooldown ends. Tokens keep refilling during it. `0` turns cooldowns off.
+- `tb.CooldownRemaining()` returns the time left, which is useful for a `Retry-After` header. `tb.InCooldown()` reports whether one is active.
+
+### Fixed window
+
+```go
+fw, err := traintracks.NewFixedWindow(traintracks.FixedWindowConfig{
+	Timeframe: time.Minute, // length of each window
+	Capacity:  100,         // max requests per window
+})
+```
+
+Windows start when the limiter is created and stay aligned to that time.
+
+### Sliding window log
+
+```go
+sw, err := traintracks.NewSlidingWindow(traintracks.SlidingWindowConfig{
+	Window:   time.Minute, // measured back from now
+	Capacity: 100,         // max requests in any window
+})
+```
+
+### Sliding window counter
+
+```go
+swc, err := traintracks.NewSlidingWindowCounter(traintracks.SlidingWindowCounterConfig{
+	Window:   time.Minute,
+	Capacity: 100,
+})
+```
+
+## Per-client limits
+
+Each algorithm limits a single stream of requests. To give every client its own limit, wrap one in `PerClient`:
+
+```go
+pc, err := traintracks.NewPerClient(traintracks.PerClientConfig{
+	NewLimiter: func() traintracks.Limiter {
+		l, _ := traintracks.NewSlidingWindowCounter(traintracks.SlidingWindowCounterConfig{
+			Window:   time.Minute,
+			Capacity: 60,
+		})
+		return l
+	},
+})
+
+pc.Allow("user_42") // user_42's limit
+pc.Allow("user_99") // a separate limit for user_99
+```
+
+`NewLimiter` is called the first time each key is seen. A key can be anything: an IP, a user ID, an API key.
+
+> **Check your config.** `NewLimiter` can't return an error, so the example above ignores it. If the config were invalid, `l` would be nil and `Allow` would panic. Since the config is the same every time, create one limiter with it at startup and check the error there.
+
+## HTTP middleware
+
+`Middleware` applies a `PerClient` to every request. A `KeyFunc` decides who each request belongs to:
+
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("/", hello)
+
+limit := traintracks.Middleware(pc, traintracks.ByIP)
+http.ListenAndServe(":8080", limit(mux))
+```
+
+To limit by client ID instead of IP, change one argument:
+
+```go
+limit := traintracks.Middleware(pc, traintracks.ByHeader("X-API-Key"))
+```
+
+| Key function | Keys requests by |
+|---|---|
+| `ByIP` | The caller's IP address (from `r.RemoteAddr`, port removed) |
+| `ByHeader(name)` | The value of the named header |
+
+Any function with the signature `func(*http.Request) (string, bool)` is a `KeyFunc`, so you can write your own. For example, you could read the user ID your auth middleware stored in the request context. Return `false` when there's no key.
+
+Responses:
+
+- **429 Too Many Requests**: the client is over its limit.
+- **400 Bad Request**: the `KeyFunc` found no key, for example a missing header. Requests without a key are rejected rather than let through, so leaving out a header can't be used to skip the limit.
+
+`Middleware` returns the standard `func(http.Handler) http.Handler` shape, so it works with routers that accept middleware, such as chi's `r.Use`.
+
+> **Behind a proxy or load balancer?** `ByIP` sees the proxy's IP, so every client shares one limit. `ByIP` deliberately ignores `X-Forwarded-For`, because clients can set that header to anything.
+
+## Errors
+
+Constructors check their config and return every problem at once, joined into one error. Check for a specific problem with `errors.Is`:
+
+```go
+_, err := traintracks.NewFixedWindow(traintracks.FixedWindowConfig{})
+if errors.Is(err, traintracks.ErrInvalidCapacity) {
+	// ...
+}
+```
+
+| Error | Cause |
+|---|---|
+| `ErrInvalidCapacity` | `Capacity` is 0 or less (or NaN/Inf for the token bucket) |
+| `ErrInvalidTimeframe` | `Timeframe` or `Window` is 0 or less |
+| `ErrInvalidRefillRate` | `RefillRate` is 0 or less, NaN, or Inf |
+| `ErrInvalidCooldown` | `CooldownDuration` is negative |
+| `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
+| `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
+
+## Known limitations
+
+- **`PerClient` never forgets a client.** Each new key adds a limiter that stays in memory, so a server seeing many distinct IPs will grow over time. Idle cleanup is planned.
+- **No `Retry-After` header** on 429 responses yet.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

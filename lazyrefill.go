@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Errors returned by New for an invalid Config. Check with errors.Is.
+// Errors returned by NewTokenBucket for an invalid TokenBucketConfig. Check with errors.Is.
 var (
 	ErrInvalidCapacity          = errors.New("traintracks: capacity must be a finite number greater than 0")
 	ErrInvalidRefillRate        = errors.New("traintracks: refill rate must be a finite number greater than 0")
@@ -16,8 +16,8 @@ var (
 	ErrInvalidInitialTokenCount = errors.New("traintracks: initial token count must be between 0 and capacity")
 )
 
-// RateLimiter is a token bucket rate limiter. Safe for concurrent use.
-type RateLimiter struct {
+// TokenBucket is a token bucket rate limiter. Safe for concurrent use.
+type TokenBucket struct {
 	mu            sync.Mutex
 	capacity      float64
 	tokens        float64
@@ -27,8 +27,8 @@ type RateLimiter struct {
 	lastRefill    time.Time
 }
 
-// Config configures a RateLimiter.
-type Config struct {
+// TokenBucketConfig configures a TokenBucket.
+type TokenBucketConfig struct {
 	Capacity          float64       // max tokens (largest burst)
 	RefillRate        float64       // tokens added per second
 	CooldownDuration  time.Duration // lockout after running out; 0 = none
@@ -36,7 +36,7 @@ type Config struct {
 }
 
 // validate returns all problems with c joined into one error, or nil.
-func (c Config) validate() error {
+func (c TokenBucketConfig) validate() error {
 	var errs []error
 
 	if !isFinite(c.Capacity) || c.Capacity <= 0 {
@@ -60,13 +60,13 @@ func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
-// New returns a RateLimiter, or an error if config is invalid.
-func NewLazyRefill(config Config) (*RateLimiter, error) {
+// NewTokenBucket returns a TokenBucket, or an error if config is invalid.
+func NewTokenBucket(config TokenBucketConfig) (*TokenBucket, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
 
-	return &RateLimiter{
+	return &TokenBucket{
 		capacity:   config.Capacity,
 		tokens:     config.InitialTokenCount,
 		refillRate: config.RefillRate,
@@ -77,7 +77,7 @@ func NewLazyRefill(config Config) (*RateLimiter, error) {
 
 // refill adds tokens earned since lastRefill, capped at capacity.
 // Caller must hold rl.mu.
-func (rl *RateLimiter) refill(now time.Time) {
+func (rl *TokenBucket) refill(now time.Time) {
 	elapsed := now.Sub(rl.lastRefill)
 	if elapsed <= 0 {
 		return // clock went backwards
@@ -91,7 +91,7 @@ func (rl *RateLimiter) refill(now time.Time) {
 // Allow reports whether a request may proceed, using one token if so.
 // Running out of tokens starts a cooldown that rejects all requests
 // until it ends. Tokens keep refilling during the cooldown.
-func (rl *RateLimiter) Allow() bool {
+func (rl *TokenBucket) Allow() bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -114,7 +114,7 @@ func (rl *RateLimiter) Allow() bool {
 
 // InCooldown reports whether the limiter is in a cooldown.
 // For info only (logs, metrics): use Allow to decide whether to proceed.
-func (rl *RateLimiter) InCooldown() bool {
+func (rl *TokenBucket) InCooldown() bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -123,7 +123,7 @@ func (rl *RateLimiter) InCooldown() bool {
 
 // CooldownRemaining returns the time left in the cooldown, or 0 if none.
 // Useful for a Retry-After header.
-func (rl *RateLimiter) CooldownRemaining() time.Duration {
+func (rl *TokenBucket) CooldownRemaining() time.Duration {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
