@@ -91,3 +91,23 @@ func (tl *TrafficLight) Allow() bool {
 	tl.count++
 	return true
 }
+
+// RetryAfter returns how long until a request would be allowed, or 0 if now.
+func (tl *TrafficLight) RetryAfter() time.Duration {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	cycle := tl.greenTime + tl.redTime
+	elapsed := time.Since(tl.cycleStart)
+	count := tl.count
+
+	if elapsed >= cycle {
+		elapsed %= cycle // a later cycle, which starts fresh
+		count = 0
+	}
+
+	if elapsed < tl.greenTime && count < tl.capacity {
+		return 0
+	}
+	return cycle - elapsed // until the next green
+}

@@ -114,6 +114,41 @@ func TestPerClientNeverForgetsWithoutIdleTimeout(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+// denyAll has no RetryAfter method, like a user's own Limiter might.
+type denyAll struct{}
+
+func (denyAll) Allow() bool { return false }
+
+func TestPerClientRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour}))
+
+		if got := pc.RetryAfter("alice"); got != 0 {
+			t.Errorf("unknown client: got %v, want 0", got)
+		}
+
+		pc.Allow("alice")
+		time.Sleep(time.Minute)
+		if got := pc.RetryAfter("alice"); got != 59*time.Minute {
+			t.Errorf("got %v, want 59m", got)
+		}
+		if got := pc.RetryAfter("bob"); got != 0 {
+			t.Errorf("other client: got %v, want 0", got)
+		}
+	})
+}
+
+func TestPerClientRetryAfterWithoutMethod(t *testing.T) {
+	pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter { return denyAll{} }}))
+	pc.Allow("alice")
+
+	if got := pc.RetryAfter("alice"); got != 0 {
+		t.Errorf("got %v, want 0", got)
+	}
+}
+
 // Concurrency
 
 func TestPerClientConcurrent(t *testing.T) {

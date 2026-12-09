@@ -94,6 +94,19 @@ func TestFixedWindowBoundaryBurst(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+func TestFixedWindowRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fw := must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Minute, Capacity: 3}))
+		checkWait(t, fw, 0)
+		allowN(fw, 2) // window full
+
+		time.Sleep(20 * time.Second)
+		checkWait(t, fw, 40*time.Second) // until the window ends
+	})
+}
+
 // Presets
 
 func TestFixedWindowPresets(t *testing.T) {

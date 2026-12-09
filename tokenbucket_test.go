@@ -124,6 +124,33 @@ func TestTokenBucketNoCooldownByDefault(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+// The wait is the longer of the cooldown and refilling one token.
+func TestTokenBucketRetryAfter(t *testing.T) {
+	tests := []struct {
+		name   string
+		config TokenBucketConfig
+		want   time.Duration
+	}{
+		{"refill only", TokenBucketConfig{Capacity: 2, RefillRate: 0.5, InitialTokenCount: 2}, 2 * time.Second},
+		{"cooldown longer", TokenBucketConfig{Capacity: 2, RefillRate: 0.5, CooldownDuration: 10 * time.Second, InitialTokenCount: 2}, 10 * time.Second},
+		{"refill longer", TokenBucketConfig{Capacity: 2, RefillRate: 0.1, CooldownDuration: 3 * time.Second, InitialTokenCount: 2}, 10 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tb := must(NewTokenBucket(tt.config))
+				checkWait(t, tb, 0)
+				allowN(tb, 2) // out of tokens, starts any cooldown
+
+				checkWait(t, tb, tt.want)
+			})
+		})
+	}
+}
+
 // Presets
 
 func TestTokenBucketPresets(t *testing.T) {

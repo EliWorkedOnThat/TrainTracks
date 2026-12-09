@@ -112,6 +112,28 @@ func (rl *TokenBucket) Allow() bool {
 	return false
 }
 
+// RetryAfter returns how long until a request would be allowed, or 0 if now:
+// the longer of the cooldown and the time to refill one token.
+func (rl *TokenBucket) RetryAfter() time.Duration {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+
+	// Same math as refill, into a local so the bucket isn't changed.
+	tokens := rl.tokens
+	if elapsed := now.Sub(rl.lastRefill); elapsed > 0 {
+		tokens = min(tokens+elapsed.Seconds()*rl.refillRate, rl.capacity)
+	}
+
+	var refillWait time.Duration
+	if tokens < 1 {
+		refillWait = secondsToWait((1 - tokens) / rl.refillRate)
+	}
+
+	return max(rl.cooldownUntil.Sub(now), refillWait, 0)
+}
+
 // InCooldown reports whether the limiter is in a cooldown.
 // For info only (logs, metrics): use Allow to decide whether to proceed.
 func (rl *TokenBucket) InCooldown() bool {
@@ -122,7 +144,7 @@ func (rl *TokenBucket) InCooldown() bool {
 }
 
 // CooldownRemaining returns the time left in the cooldown, or 0 if none.
-// Useful for a Retry-After header.
+// For the full wait (cooldown or refill), use RetryAfter.
 func (rl *TokenBucket) CooldownRemaining() time.Duration {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

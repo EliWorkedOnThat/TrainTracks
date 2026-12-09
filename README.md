@@ -53,7 +53,7 @@ tb, err := traintracks.NewTokenBucket(traintracks.TokenBucketConfig{
 
 - `InitialTokenCount` defaults to 0, so the bucket **starts empty** unless you set it.
 - With `CooldownDuration` set, running out of tokens rejects every request until the cooldown ends. Tokens keep refilling during it. `0` turns cooldowns off.
-- `tb.CooldownRemaining()` returns the time left, which is useful for a `Retry-After` header. `tb.InCooldown()` reports whether one is active.
+- `tb.CooldownRemaining()` returns the time left in the cooldown. `tb.InCooldown()` reports whether one is active. For the full wait (cooldown or refill, whichever is longer), use `tb.RetryAfter()`.
 
 ### Leaky bucket
 
@@ -200,12 +200,26 @@ Any function with the signature `func(*http.Request) (string, bool)` is a `KeyFu
 
 Responses:
 
-- **429 Too Many Requests**: the client is over its limit.
+- **429 Too Many Requests**: the client is over its limit. A `Retry-After` header says how many seconds to wait, rounded up.
 - **400 Bad Request**: the `KeyFunc` found no key, for example a missing header. Requests without a key are rejected rather than let through, so leaving out a header can't be used to skip the limit.
 
 `Middleware` returns the standard `func(http.Handler) http.Handler` shape, so it works with routers that accept middleware, such as chi's `r.Use`.
 
 > **Behind a proxy or load balancer?** `ByIP` sees the proxy's IP, so every client shares one limit. `ByIP` deliberately ignores `X-Forwarded-For`, because clients can set that header to anything.
+
+## Retry-After
+
+Every limiter has a `RetryAfter()` method. It returns how long until a request would be allowed, or `0` if one would be allowed now. It only looks: it never uses up a request.
+
+```go
+if !fw.Allow() {
+    fmt.Println("try again in", fw.RetryAfter())
+}
+```
+
+`PerClient` has the same thing per client: `pc.RetryAfter(key)`. `Middleware` uses it to set the `Retry-After` header on 429 responses.
+
+Your own `Limiter` can opt in by adding a `RetryAfter() time.Duration` method (the `RetryAfterer` interface). Without one, 429s are sent without the header.
 
 ## Errors
 
@@ -234,7 +248,6 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 ## Known limitations
 
 - **`PerClient` keeps every client by default.** With `IdleTimeout` at 0, each new key adds a limiter that stays in memory. Set `IdleTimeout` for long-running servers.
-- **No `Retry-After` header** on 429 responses yet.
 
 ## License
 

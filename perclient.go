@@ -83,6 +83,25 @@ func (pc *PerClient) Allow(key string) bool {
 	return e.limiter.Allow()
 }
 
+// RetryAfter returns how long until the client identified by key may
+// proceed, or 0 if now, if the client is unknown, or if its Limiter
+// doesn't implement RetryAfterer. Unlike Allow, it doesn't count as activity.
+func (pc *PerClient) RetryAfter(key string) time.Duration {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+
+	e, ok := pc.clients[key]
+	if !ok {
+		return 0
+	}
+
+	ra, ok := e.limiter.(RetryAfterer) // does this limiter have the method?
+	if !ok {
+		return 0
+	}
+	return ra.RetryAfter()
+}
+
 // sweep removes clients idle for at least idleTimeout. It runs at most
 // once per idleTimeout, so a client may linger up to twice that long.
 // Caller must hold pc.mu.

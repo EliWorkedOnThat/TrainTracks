@@ -86,6 +86,39 @@ func TestTrafficLightStaysOnSchedule(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+func TestTrafficLightRetryAfter(t *testing.T) {
+	t.Run("green but full", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tl := newTestLight()
+			allowN(tl, 3)
+
+			time.Sleep(4 * time.Second)
+			checkWait(t, tl, 11*time.Second) // until the next green at 15s
+		})
+	})
+
+	t.Run("red", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tl := newTestLight()
+
+			time.Sleep(12 * time.Second)
+			checkWait(t, tl, 3*time.Second)
+		})
+	})
+
+	t.Run("a later green", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tl := newTestLight()
+			allowN(tl, 3)
+
+			time.Sleep(31 * time.Second) // third cycle, green again
+			checkWait(t, tl, 0)
+		})
+	})
+}
+
 // Presets
 
 func TestTrafficLightPresets(t *testing.T) {

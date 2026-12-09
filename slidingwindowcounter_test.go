@@ -80,6 +80,50 @@ func TestSlidingWindowCounterNoBoundaryBurst(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+func TestSlidingWindowCounterRetryAfter(t *testing.T) {
+	newCounter := func() *SlidingWindowCounter {
+		return must(NewSlidingWindowCounter(SlidingWindowCounterConfig{Window: time.Minute, Capacity: 10}))
+	}
+
+	t.Run("current window full", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			swc := newCounter()
+			allowN(swc, 10)
+
+			checkWait(t, swc, time.Minute) // until the next window
+		})
+	})
+
+	t.Run("previous window fading", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			swc := newCounter()
+			allowN(swc, 10)
+
+			// 30s into the next window: estimate is 10*0.5 = 5, so 5 more fit.
+			time.Sleep(90 * time.Second)
+			if got := allowN(swc, 10); got != 5 {
+				t.Fatalf("allowed %d, want 5", got)
+			}
+
+			checkWait(t, swc, 0) // estimate drops below 10 right after 30s
+			// Now 6 this window: room for 1 more once 10*(1 - t/60) < 4, at t = 36s.
+			checkWait(t, swc, 6*time.Second)
+		})
+	})
+
+	t.Run("two windows later", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			swc := newCounter()
+			allowN(swc, 10)
+
+			time.Sleep(2 * time.Minute)
+			checkWait(t, swc, 0)
+		})
+	})
+}
+
 // Presets
 
 func TestSlidingWindowCounterPresets(t *testing.T) {

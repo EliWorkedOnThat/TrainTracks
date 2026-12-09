@@ -96,6 +96,21 @@ func TestSlidingWindowLogStaysSmall(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+func TestSlidingWindowRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sw := must(NewSlidingWindow(SlidingWindowConfig{Capacity: 2, Window: time.Minute}))
+		checkWait(t, sw, 0) // at 0s
+
+		time.Sleep(10 * time.Second)
+		sw.Allow() // at 10s, now full
+
+		checkWait(t, sw, 50*time.Second) // until 0s expires; allowed at 60s
+		checkWait(t, sw, 10*time.Second) // until 10s expires
+	})
+}
+
 // Presets
 
 func TestSlidingWindowPresets(t *testing.T) {

@@ -60,6 +60,19 @@ func TestLeakyBucketDrains(t *testing.T) {
 	})
 }
 
+// Retry-After
+
+func TestLeakyBucketRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lb := must(NewLeakyBucket(LeakyBucketConfig{LeakRate: 1, Capacity: 3}))
+		checkWait(t, lb, 0)
+		allowN(lb, 2) // full: level 3
+
+		time.Sleep(500 * time.Millisecond)     // level 2.5
+		checkWait(t, lb, 500*time.Millisecond) // until level 2, room for 1
+	})
+}
+
 // Presets
 
 func TestLeakyBucketPresets(t *testing.T) {

@@ -70,3 +70,23 @@ func (sw *SlidingWindow) Allow() bool {
 	sw.requests = append(sw.requests, now)
 	return true
 }
+
+// RetryAfter returns how long until a request would be allowed, or 0 if now.
+func (sw *SlidingWindow) RetryAfter() time.Duration {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+
+	now := time.Now()
+	cutoff := now.Add(-sw.window)
+
+	// Same skip as Allow, on a local copy so the log isn't changed.
+	live := sw.requests
+	for len(live) > 0 && !live[0].After(cutoff) {
+		live = live[1:]
+	}
+
+	if len(live) < sw.capacity {
+		return 0
+	}
+	return live[0].Add(sw.window).Sub(now) // until the oldest expires
+}

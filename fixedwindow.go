@@ -74,3 +74,15 @@ func (fw *FixedWindow) Allow() bool {
 	fw.requestcount++
 	return true
 }
+
+// RetryAfter returns how long until a request would be allowed, or 0 if now.
+func (fw *FixedWindow) RetryAfter() time.Duration {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+
+	elapsed := time.Since(fw.lastframe)
+	if elapsed >= fw.timeframe || fw.requestcount < fw.capacity {
+		return 0 // new window, or room left
+	}
+	return fw.timeframe - elapsed // until this window ends
+}

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Helpers shared by every test file.
@@ -61,4 +62,21 @@ func allowConcurrently(l Limiter, n int) int {
 
 	wg.Wait()
 	return int(allowed.Load())
+}
+
+// checkWait fails t unless l's RetryAfter is want (within 1ms, for float
+// rounding) and l allows a request once that long has passed.
+// Call inside synctest.Test so the sleep is instant and exact.
+func checkWait(t *testing.T, l Limiter, want time.Duration) {
+	t.Helper()
+
+	got := l.(RetryAfterer).RetryAfter()
+	if got < 0 || got < want-time.Millisecond || got > want+time.Millisecond {
+		t.Fatalf("RetryAfter = %v, want %v", got, want)
+	}
+
+	time.Sleep(got)
+	if !l.Allow() {
+		t.Errorf("rejected after waiting RetryAfter (%v)", got)
+	}
 }

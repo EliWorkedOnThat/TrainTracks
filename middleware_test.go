@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -74,4 +75,54 @@ func TestMiddlewareMissingKey(t *testing.T) {
 	if got := send(h, "203.0.113.7:1234", header); got != http.StatusOK {
 		t.Errorf("with key: got %d, want 200", got)
 	}
+}
+
+func TestMiddlewareRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newTestServer(ByIP)
+
+		get := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = "203.0.113.7:1234"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w
+		}
+
+		if got := get().Header().Get("Retry-After"); got != "" {
+			t.Errorf("allowed request has Retry-After %q", got)
+		}
+		get()
+
+		time.Sleep(90 * time.Second)
+		w := get()
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("got %d, want 429", w.Code)
+		}
+		if got := w.Header().Get("Retry-After"); got != "3510" { // 1h - 90s
+			t.Errorf("Retry-After = %q, want 3510", got)
+		}
+	})
+}
+
+// A wait under a second rounds up to 1, never down to 0.
+func TestMiddlewareRetryAfterRoundsUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
+			return must(NewTokenBucket(TokenBucketConfig{Capacity: 1, RefillRate: 4, InitialTokenCount: 1}))
+		}}))
+		h := Middleware(pc, ByIP)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+		var w *httptest.ResponseRecorder
+		for range 2 {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = "203.0.113.7:1234"
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+		}
+
+		if got := w.Header().Get("Retry-After"); got != "1" { // 0.25s
+			t.Errorf("Retry-After = %q, want 1", got)
+		}
+	})
 }

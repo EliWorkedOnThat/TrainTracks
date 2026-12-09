@@ -81,3 +81,21 @@ func (lb *LeakyBucket) Allow() bool {
 	lb.level++
 	return true
 }
+
+// RetryAfter returns how long until a request would be allowed, or 0 if now.
+func (lb *LeakyBucket) RetryAfter() time.Duration {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	// Same math as leak, into a local so the bucket isn't changed.
+	level := lb.level
+	if elapsed := time.Since(lb.lastLeak); elapsed > 0 {
+		level = max(level-elapsed.Seconds()*lb.leakRate, 0)
+	}
+
+	overflow := level + 1 - lb.capacity // water that must drain first
+	if overflow <= 0 {
+		return 0
+	}
+	return secondsToWait(overflow / lb.leakRate)
+}

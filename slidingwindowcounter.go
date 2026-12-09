@@ -83,3 +83,39 @@ func (swc *SlidingWindowCounter) Allow() bool {
 	swc.currentWindowRequests++
 	return true
 }
+
+// RetryAfter returns how long until a request would be allowed, or 0 if now.
+func (swc *SlidingWindowCounter) RetryAfter() time.Duration {
+	swc.mu.Lock()
+	defer swc.mu.Unlock()
+
+	// Same roll as Allow, into locals so the counts aren't changed.
+	elapsed := time.Since(swc.windowStart)
+	last, cur := swc.lastWindowRequests, swc.currentWindowRequests
+	if elapsed >= 2*swc.window {
+		return 0 // both windows empty
+	}
+	if elapsed >= swc.window {
+		last, cur = cur, 0
+		elapsed -= swc.window
+	}
+
+	w := swc.window.Seconds()
+	at := elapsed.Seconds()
+	capacity := float64(swc.capacity)
+
+	if float64(last)*(1-at/w)+float64(cur) < capacity {
+		return 0
+	}
+
+	// Current window full (Allow never lets cur pass capacity): the next
+	// window starts with cur as its fading previous count, so 1ns in is enough.
+	if cur >= swc.capacity {
+		return secondsToWait(w - at)
+	}
+
+	// The previous window's share fades over time. Solve for the moment t
+	// it fits in the room left: last*(1 - t/w) < capacity - cur.
+	t := w * (1 - (capacity-float64(cur))/float64(last))
+	return secondsToWait(t - at)
+}
