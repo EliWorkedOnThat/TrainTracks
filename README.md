@@ -1,5 +1,7 @@
 # TrainTracks
 
+[![Tests](https://github.com/EliWorkedOnThat/TrainTracks/actions/workflows/test.yml/badge.svg)](https://github.com/EliWorkedOnThat/TrainTracks/actions/workflows/test.yml)
+
 Rate limiting for Go: six algorithms behind one small interface, ready-made presets, per-client limits, and HTTP middleware.
 
 > **Status:** pre-v1. The API may change before the first tagged release.
