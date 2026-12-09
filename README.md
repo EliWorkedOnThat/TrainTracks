@@ -1,6 +1,6 @@
 # TrainTracks
 
-Rate limiting for Go: six algorithms behind one small interface, per-client limits, and HTTP middleware.
+Rate limiting for Go: six algorithms behind one small interface, ready-made presets, per-client limits, and HTTP middleware.
 
 > **Status:** pre-v1. The API may change before the first tagged release.
 
@@ -108,6 +108,40 @@ tl, err := traintracks.NewTrafficLight(traintracks.TrafficLightConfig{
 - The light **starts green** when it's created, and the cycle stays on that schedule even when no requests arrive.
 - **One shared light:** every client sees the same green and red, so when it turns green, everyone who was waiting arrives at once.
 - **Inside `PerClient`:** each client gets its own light, and its cycle starts at that client's first request. Set `IdleTimeout` to at least `GreenTime + RedTime`.
+
+## Presets
+
+Don't want to pick numbers yourself? Every algorithm has a preset function that returns a ready-made config for one of three levels: `Strict`, `Medium`, or `Light`.
+
+```go
+limiter, err := traintracks.NewSlidingWindowCounter(
+	traintracks.SlidingWindowCounterPreset(traintracks.Medium),
+)
+```
+
+A preset returns a config, not a limiter, so you can change a field before using it:
+
+```go
+cfg := traintracks.TokenBucketPreset(traintracks.Strict)
+cfg.CooldownDuration = time.Minute
+tb, err := traintracks.NewTokenBucket(cfg)
+```
+
+Each level allows about the same long-run rate whichever algorithm you use, so switching algorithms changes *how* requests are counted, not *how strict* the limit is:
+
+| | `Strict` | `Medium` | `Light` |
+|---|---|---|---|
+| Long-run rate | 10/min | 60/min | 300/min |
+| `FixedWindowPreset`, `SlidingWindowPreset`, `SlidingWindowCounterPreset` | 10 per minute | 60 per minute | 300 per minute |
+| `TokenBucketPreset` | Burst 5, refill 1 every 6s, starts full, 30s cooldown | Burst 20, refill 1/s, starts full | Burst 50, refill 5/s, starts full |
+| `LeakyBucketPreset` | Burst 5, drains 1 every 6s | Burst 20, drains 1/s | Burst 50, drains 5/s |
+| `TrafficLightPreset` | 10 per cycle, 30s green / 30s red | 60 per cycle, 50s green / 10s red | 300 per cycle, 55s green / 5s red |
+
+- The token and leaky buckets allow their burst on top of the rate, so a new client can get a little more in its first minute (for example 15 instead of 10 on `Strict`).
+- The `Strict` token bucket's cooldown only starts when a client asks again after running out, so clients that respect the limit never see it.
+- **With `PerClient`:** every preset forgets a client's history within 1 minute, so an `IdleTimeout` of 1 minute or more is safe.
+- The sliding window log stores one timestamp per request, so `SlidingWindowPreset(Light)` uses a few KB per client. With many clients, prefer the sliding window counter.
+- An unknown preset, such as `Preset(0)`, returns an empty config, which the constructor rejects with an error.
 
 ## Per-client limits
 
