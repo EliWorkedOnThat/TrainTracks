@@ -1,0 +1,145 @@
+package traintracks
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// onePerHour builds a limiter that allows a single request per hour.
+func onePerHour() Limiter {
+	return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Hour, Capacity: 1}))
+}
+
+// Config
+
+func TestPerClientConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		config PerClientConfig
+		want   []error
+	}{
+		{"valid", PerClientConfig{NewLimiter: onePerHour}, nil},
+		{"nil NewLimiter", PerClientConfig{}, []error{ErrNilNewLimiter}},
+		{"negative idle timeout", PerClientConfig{NewLimiter: onePerHour, IdleTimeout: -time.Second}, []error{ErrInvalidIdleTimeout}},
+		{"everything wrong", PerClientConfig{IdleTimeout: -time.Second}, []error{ErrNilNewLimiter, ErrInvalidIdleTimeout}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewPerClient(tt.config)
+			checkErr(t, err, tt.want...)
+		})
+	}
+}
+
+// Behavior
+
+func TestPerClientKeysAreSeparate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour}))
+
+		if !pc.Allow("alice") || pc.Allow("alice") {
+			t.Error("alice: want allowed once, then rejected")
+		}
+		if !pc.Allow("bob") {
+			t.Error("bob was limited by alice's requests")
+		}
+	})
+}
+
+func TestPerClientOneLimiterPerKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		created := 0
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
+			created++
+			return onePerHour()
+		}}))
+
+		pc.Allow("alice")
+		pc.Allow("alice")
+		pc.Allow("bob")
+
+		if created != 2 {
+			t.Errorf("NewLimiter called %d times, want 2", created)
+		}
+	})
+}
+
+func TestPerClientForgetsIdleClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, IdleTimeout: time.Minute}))
+		pc.Allow("alice")
+
+		time.Sleep(time.Minute)
+		pc.Allow("bob") // runs the cleanup
+
+		if _, ok := pc.clients["alice"]; ok {
+			t.Error("idle client alice was not removed")
+		}
+		if !pc.Allow("alice") {
+			t.Error("alice did not get a fresh limiter")
+		}
+	})
+}
+
+func TestPerClientKeepsActiveClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, IdleTimeout: time.Minute}))
+		pc.Allow("alice")
+
+		time.Sleep(50 * time.Second)
+		pc.Allow("alice")
+		time.Sleep(10 * time.Second) // cleanup runs, alice was seen 10s ago
+
+		if pc.Allow("alice") {
+			t.Error("active client alice was reset")
+		}
+	})
+}
+
+func TestPerClientNeverForgetsWithoutIdleTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour}))
+		pc.Allow("alice")
+
+		time.Sleep(24 * time.Hour)
+		pc.Allow("bob")
+
+		if len(pc.clients) != 2 {
+			t.Errorf("holds %d clients, want 2", len(pc.clients))
+		}
+	})
+}
+
+// Concurrency
+
+func TestPerClientConcurrent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{
+			NewLimiter: func() Limiter { return must(NewFixedWindow(FixedWindowPreset(Medium))) },
+		}))
+
+		var alice, bob atomic.Int64
+		var wg sync.WaitGroup
+		for range 1000 {
+			wg.Go(func() {
+				if pc.Allow("alice") {
+					alice.Add(1)
+				}
+			})
+			wg.Go(func() {
+				if pc.Allow("bob") {
+					bob.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+
+		if alice.Load() != 60 || bob.Load() != 60 {
+			t.Errorf("allowed alice %d, bob %d, want 60 each", alice.Load(), bob.Load())
+		}
+	})
+}

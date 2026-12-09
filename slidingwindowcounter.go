@@ -24,7 +24,7 @@ type SlidingWindowCounterConfig struct {
 	Capacity int           // max requests in any window
 }
 
-// validate
+// validate returns all problems with c joined into one error, or nil.
 func (c SlidingWindowCounterConfig) validate() error {
 	var errs []error
 

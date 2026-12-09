@@ -8,7 +8,7 @@ import (
 )
 
 // ErrInvalidTimeframe is returned by NewFixedWindow for a timeframe <= 0.
-// ErrInvalidCapacity is shared with the token bucket (lazyrefill.go).
+// ErrInvalidCapacity is shared with the token bucket (tokenbucket.go).
 var ErrInvalidTimeframe = errors.New("traintracks: timeframe must be greater than 0")
 
 // FixedWindow is a fixed window rate limiter. Safe for concurrent use.

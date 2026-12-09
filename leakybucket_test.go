@@ -1,0 +1,105 @@
+package traintracks
+
+import (
+	"math"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// Config
+
+func TestLeakyBucketConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		config LeakyBucketConfig
+		want   []error
+	}{
+		{"valid", LeakyBucketConfig{Capacity: 5, LeakRate: 1}, nil},
+		{"zero capacity", LeakyBucketConfig{Capacity: 0, LeakRate: 1}, []error{ErrInvalidCapacity}},
+		{"NaN capacity", LeakyBucketConfig{Capacity: math.NaN(), LeakRate: 1}, []error{ErrInvalidCapacity}},
+		{"zero leak rate", LeakyBucketConfig{Capacity: 5, LeakRate: 0}, []error{ErrInvalidLeakRate}},
+		{"infinite leak rate", LeakyBucketConfig{Capacity: 5, LeakRate: math.Inf(1)}, []error{ErrInvalidLeakRate}},
+		{"everything wrong", LeakyBucketConfig{}, []error{ErrInvalidCapacity, ErrInvalidLeakRate}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewLeakyBucket(tt.config)
+			checkErr(t, err, tt.want...)
+		})
+	}
+}
+
+// Behavior
+
+func TestLeakyBucketStartsEmpty(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lb := must(NewLeakyBucket(LeakyBucketConfig{Capacity: 3, LeakRate: 1}))
+
+		if got := allowN(lb, 5); got != 3 {
+			t.Errorf("allowed %d of 5, want a burst of 3", got)
+		}
+	})
+}
+
+func TestLeakyBucketDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lb := must(NewLeakyBucket(LeakyBucketConfig{Capacity: 4, LeakRate: 2}))
+		allowN(lb, 4)
+
+		time.Sleep(500 * time.Millisecond) // 1 unit drained
+		if got := allowN(lb, 5); got != 1 {
+			t.Errorf("after 0.5s: allowed %d, want 1", got)
+		}
+
+		time.Sleep(time.Hour) // never drains below empty
+		if got := allowN(lb, 10); got != 4 {
+			t.Errorf("after 1h: allowed %d, want 4", got)
+		}
+	})
+}
+
+// Presets
+
+func TestLeakyBucketPresets(t *testing.T) {
+	tests := []struct {
+		name    string
+		preset  Preset
+		burst   int
+		oneUnit time.Duration // time to drain one unit
+	}{
+		{"Strict", Strict, 5, 6 * time.Second},
+		{"Medium", Medium, 20, time.Second},
+		{"Light", Light, 50, 200 * time.Millisecond},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lb := must(NewLeakyBucket(LeakyBucketPreset(tt.preset)))
+
+				if got := allowN(lb, 1000); got != tt.burst {
+					t.Errorf("burst %d, want %d", got, tt.burst)
+				}
+
+				time.Sleep(tt.oneUnit)
+				if got := allowN(lb, 1000); got != 1 {
+					t.Errorf("after %v: allowed %d, want 1", tt.oneUnit, got)
+				}
+			})
+		})
+	}
+}
+
+// Concurrency
+
+func TestLeakyBucketConcurrent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lb := must(NewLeakyBucket(LeakyBucketPreset(Medium)))
+
+		if got := allowConcurrently(lb, 1000); got != 20 {
+			t.Errorf("allowed %d of 1000, want 20", got)
+		}
+	})
+}
