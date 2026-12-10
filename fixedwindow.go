@@ -26,8 +26,8 @@ type FixedWindowConfig struct {
 	Capacity  int           // max requests per window
 }
 
-// validate returns all problems with c joined into one error, or nil.
-func (c FixedWindowConfig) validate() error {
+// Validate returns all problems with c joined into one error, or nil.
+func (c FixedWindowConfig) Validate() error {
 	var errs []error
 
 	if c.Timeframe <= 0 {
@@ -42,7 +42,7 @@ func (c FixedWindowConfig) validate() error {
 
 // NewFixedWindow returns a FixedWindow, or an error if config is invalid.
 func NewFixedWindow(config FixedWindowConfig) (*FixedWindow, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 

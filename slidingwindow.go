@@ -21,8 +21,8 @@ type SlidingWindowConfig struct {
 	Window   time.Duration // length of the window, measured back from now
 }
 
-// validate returns all problems with c joined into one error, or nil.
-func (c SlidingWindowConfig) validate() error {
+// Validate returns all problems with c joined into one error, or nil.
+func (c SlidingWindowConfig) Validate() error {
 	var errs []error
 
 	if c.Window <= 0 {
@@ -37,7 +37,7 @@ func (c SlidingWindowConfig) validate() error {
 
 // NewSlidingWindow returns a SlidingWindow, or an error if config is invalid.
 func NewSlidingWindow(config SlidingWindowConfig) (*SlidingWindow, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 

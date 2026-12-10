@@ -33,8 +33,8 @@ type TrafficLightConfig struct {
 	RedTime   time.Duration // how long all requests are rejected
 }
 
-// validate returns all problems with c joined into one error, or nil.
-func (c TrafficLightConfig) validate() error {
+// Validate returns all problems with c joined into one error, or nil.
+func (c TrafficLightConfig) Validate() error {
 	var errs []error
 
 	if c.Capacity <= 0 {
@@ -52,7 +52,7 @@ func (c TrafficLightConfig) validate() error {
 
 // NewTrafficLight returns a TrafficLight starting at green, or an error if config is invalid.
 func NewTrafficLight(config TrafficLightConfig) (*TrafficLight, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 

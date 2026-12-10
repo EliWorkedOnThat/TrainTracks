@@ -26,8 +26,8 @@ type LeakyBucketConfig struct {
 	Capacity float64 // bucket size (largest burst)
 }
 
-// validate returns all problems with c joined into one error, or nil.
-func (c LeakyBucketConfig) validate() error {
+// Validate returns all problems with c joined into one error, or nil.
+func (c LeakyBucketConfig) Validate() error {
 	var errs []error
 
 	if !isFinite(c.Capacity) || c.Capacity <= 0 {
@@ -42,7 +42,7 @@ func (c LeakyBucketConfig) validate() error {
 
 // NewLeakyBucket returns an empty LeakyBucket, or an error if config is invalid.
 func NewLeakyBucket(config LeakyBucketConfig) (*LeakyBucket, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 

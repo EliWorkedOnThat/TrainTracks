@@ -36,7 +36,7 @@ type PerClientConfig struct {
 }
 
 // validate returns all problems with c joined into one error, or nil.
-func (c PerClientConfig) validate() error {
+func (c PerClientConfig) Validate() error {
 	var errs []error
 
 	if c.NewLimiter == nil {
@@ -52,7 +52,7 @@ func (c PerClientConfig) validate() error {
 
 // NewPerClient returns a PerClient, or an error if config is invalid.
 func NewPerClient(config PerClientConfig) (*PerClient, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 

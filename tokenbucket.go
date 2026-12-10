@@ -35,8 +35,8 @@ type TokenBucketConfig struct {
 	InitialTokenCount float64       // tokens at start, 0 to Capacity
 }
 
-// validate returns all problems with c joined into one error, or nil.
-func (c TokenBucketConfig) validate() error {
+// Validate returns all problems with c joined into one error, or nil.
+func (c TokenBucketConfig) Validate() error {
 	var errs []error
 
 	if !isFinite(c.Capacity) || c.Capacity <= 0 {
@@ -62,7 +62,7 @@ func isFinite(f float64) bool {
 
 // NewTokenBucket returns a TokenBucket, or an error if config is invalid.
 func NewTokenBucket(config TokenBucketConfig) (*TokenBucket, error) {
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 
