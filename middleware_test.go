@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,13 +16,13 @@ import (
 func TestMiddlewareConfig(t *testing.T) {
 	pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter { return nil }}))
 
-	if _, err := Middleware(MiddlewareConfig{PerClient: pc, Key: ByIP}); err != nil {
+	if _, err := Middleware(MiddlewareConfig{Limiter: pc, Key: ByIP}); err != nil {
 		t.Errorf("valid config: got %v", err)
 	}
 
 	_, err := Middleware(MiddlewareConfig{})
-	if !errors.Is(err, ErrNilPerClient) || !errors.Is(err, ErrNilKey) {
-		t.Errorf("empty config: got %v, want both ErrNilPerClient and ErrNilKey", err)
+	if !errors.Is(err, ErrNilLimiter) || !errors.Is(err, ErrNilKey) {
+		t.Errorf("empty config: got %v, want both ErrNilLimiter and ErrNilKey", err)
 	}
 }
 
@@ -39,7 +40,7 @@ func newTestServer(key KeyFunc) (http.Handler, *int) {
 		reached++
 	})
 
-	mw := must(Middleware(MiddlewareConfig{PerClient: pc, Key: key}))
+	mw := must(Middleware(MiddlewareConfig{Limiter: pc, Key: key}))
 	return mw(handler), &reached
 }
 
@@ -131,7 +132,7 @@ func TestMiddlewareRetryAfterRoundsUp(t *testing.T) {
 		pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
 			return must(NewTokenBucket(TokenBucketConfig{Capacity: 1, RefillRate: 4, InitialTokenCount: 1}))
 		}}))
-		mw := must(Middleware(MiddlewareConfig{PerClient: pc, Key: ByIP}))
+		mw := must(Middleware(MiddlewareConfig{Limiter: pc, Key: ByIP}))
 		h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 
 		var w *httptest.ResponseRecorder
@@ -156,8 +157,8 @@ func TestMiddlewareCustomResponses(t *testing.T) {
 			return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Minute, Capacity: 1}))
 		}}))
 		mw := must(Middleware(MiddlewareConfig{
-			PerClient: pc,
-			Key:       ByHeader("X-API-Key"),
+			Limiter: pc,
+			Key:     ByHeader("X-API-Key"),
 			OnLimited: func(w http.ResponseWriter, r *http.Request, wait time.Duration) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -199,4 +200,56 @@ func TestMiddlewareCustomResponses(t *testing.T) {
 			t.Errorf("Retry-After = %q, want 60", got)
 		}
 	})
+}
+
+// Errors
+
+// brokenLimiter fails every Decide, like a limiter whose Redis is down.
+type brokenLimiter struct{ err error }
+
+func (b brokenLimiter) Decide(context.Context, string) (Decision, error) {
+	return Decision{}, b.err
+}
+
+// newBrokenServer returns a handler whose limiter always fails, and counts
+// the requests that reach it.
+func newBrokenServer(onError func(http.ResponseWriter, *http.Request, error) bool) (http.Handler, *int) {
+	reached := 0
+	mw := must(Middleware(MiddlewareConfig{
+		Limiter: brokenLimiter{errors.New("redis down")},
+		Key:     ByIP,
+		OnError: onError,
+	}))
+	return mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ })), &reached
+}
+
+// By default a failing limiter lets requests through, so an outage doesn't take the app down.
+func TestMiddlewareErrorFailsOpen(t *testing.T) {
+	h, reached := newBrokenServer(nil)
+
+	if got := send(h, "203.0.113.7:1234", nil); got != http.StatusOK {
+		t.Errorf("got %d, want 200", got)
+	}
+	if *reached != 1 {
+		t.Errorf("handler reached %d times, want 1", *reached)
+	}
+}
+
+func TestMiddlewareOnError(t *testing.T) {
+	var got error
+	h, reached := newBrokenServer(func(w http.ResponseWriter, r *http.Request, err error) bool {
+		got = err
+		http.Error(w, "try later", http.StatusServiceUnavailable)
+		return false
+	})
+
+	if code := send(h, "203.0.113.7:1234", nil); code != http.StatusServiceUnavailable {
+		t.Errorf("got %d, want 503", code)
+	}
+	if *reached != 0 {
+		t.Error("handler reached after OnError returned false")
+	}
+	if got == nil || got.Error() != "redis down" {
+		t.Errorf("OnError got %v, want the limiter's error", got)
+	}
 }

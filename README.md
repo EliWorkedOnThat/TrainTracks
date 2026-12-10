@@ -175,14 +175,14 @@ pc.Allow("user_99") // a separate limit for user_99
 
 ## HTTP middleware
 
-`Middleware` applies a `PerClient` to every request. A `KeyFunc` decides who each request belongs to:
+`Middleware` applies a limiter to every request: a `PerClient`, or a limiter from [`ttredis`](#redis-one-limit-across-many-servers). A `KeyFunc` decides who each request belongs to:
 
 ```go
 mux := http.NewServeMux()
 mux.HandleFunc("/", hello)
 
 limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
-    PerClient: pc,
+    Limiter:   pc,
     Key:       traintracks.ByIP,
 })
 if err != nil {
@@ -191,7 +191,7 @@ if err != nil {
 http.ListenAndServe(":8080", limit(mux))
 ```
 
-`Middleware` returns an error if `PerClient` or `Key` is missing (`ErrNilPerClient`, `ErrNilKey`).
+`Middleware` returns an error if `Limiter` or `Key` is missing (`ErrNilLimiter`, `ErrNilKey`).
 
 To limit by client ID instead of IP, change the key:
 
@@ -217,7 +217,7 @@ To send your own response instead, set `OnLimited` and `OnMissingKey`. Leave eit
 
 ```go
 limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
-    PerClient: pc,
+    Limiter:   pc,
     Key:       traintracks.ByHeader("X-API-Key"),
     OnLimited: func(w http.ResponseWriter, r *http.Request, wait time.Duration) {
         w.Header().Set("Content-Type", "application/json")
@@ -230,9 +230,38 @@ limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
 })
 ```
 
-`wait` is how long until the client may retry (`0` if the limiter doesn't implement `RetryAfterer`). The `Retry-After` header is already set when your function runs.
+`wait` is how long until the client may retry (`0` if unknown, for example when a `PerClient`'s limiters don't implement `RetryAfterer`). The `Retry-After` header is already set when your function runs.
 
 > **Write the status code yourself.** Your function must call `w.WriteHeader` (or `http.Error`). If it only writes a body, Go sends `200 OK`, and the client won't know it was limited.
+
+### If the limiter fails
+
+A `ttredis` limiter returns an error when Redis is down or too slow. By default `Middleware` then lets the request through ("fails open"), so a Redis outage doesn't take your app down with it. A `PerClient` never fails.
+
+To choose for yourself, set `OnError`. Return `true` to let the request through, or write a response and return `false` to stop it:
+
+```go
+OnError: func(w http.ResponseWriter, r *http.Request, err error) bool {
+    log.Println("rate limiter:", err)
+    http.Error(w, "try again later", http.StatusServiceUnavailable)
+    return false
+},
+```
+
+#### Logging outages
+
+While Redis is down, every request fails, so logging in `OnError` writes one line per request. `LogFailures` wraps a limiter to log once per outage instead: one line when it starts failing, and one when it works again.
+
+```go
+limiter, err := ttredis.NewFixedWindow(client, "api", config)
+// ...
+limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
+    Limiter: traintracks.LogFailures(limiter, nil), // nil: use slog.Default()
+    Key:     traintracks.ByIP,
+})
+```
+
+Pass your own `*slog.Logger` to log somewhere else. Errors still reach `OnError` unchanged, so the two work together. Canceled requests (the client hung up) aren't counted as failures.
 
 `Middleware` returns the standard `func(http.Handler) http.Handler` shape, so it works with routers that accept middleware, such as chi's `r.Use`.
 
@@ -248,7 +277,7 @@ if !fw.Allow() {
 }
 ```
 
-`PerClient` has the same thing per client: `pc.RetryAfter(key)`. `Middleware` uses it to set the `Retry-After` header on 429 responses.
+`PerClient` has the same thing per client: `pc.RetryAfter(key)`. `Middleware` sets the `Retry-After` header on 429 responses from the wait the limiter reports.
 
 Your own `Limiter` can opt in by adding a `RetryAfter() time.Duration` method (the `RetryAfterer` interface). Without one, 429s are sent without the header.
 
@@ -276,6 +305,7 @@ if err != nil {
 d, err := limiter.Decide(ctx, "ip:203.0.113.7")
 if err != nil {
     // Redis is down or too slow: decide whether to let the request through.
+    // (Middleware does this for you; see "If the limiter fails".)
 }
 if !d.Allowed {
     fmt.Println("try again in", d.RetryAfter)
@@ -318,7 +348,7 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
 | `ErrInvalidIdleTimeout` | `PerClientConfig.IdleTimeout` is negative |
-| `ErrNilPerClient` | `MiddlewareConfig.PerClient` is nil |
+| `ErrNilLimiter` | `MiddlewareConfig.Limiter` is nil |
 | `ErrNilKey` | `MiddlewareConfig.Key` is nil |
 | `ttredis.ErrNilClient` | The Redis client passed to a `ttredis` constructor is nil |
 | `ttredis.ErrEmptyName` | The name passed to a `ttredis` constructor is empty |
