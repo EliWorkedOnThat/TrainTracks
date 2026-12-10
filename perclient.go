@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -35,7 +36,7 @@ type PerClientConfig struct {
 	IdleTimeout time.Duration  // forget clients idle this long; 0 = never
 }
 
-// validate returns all problems with c joined into one error, or nil.
+// Validate returns all problems with c joined into one error, or nil.
 func (c PerClientConfig) Validate() error {
 	var errs []error
 
@@ -100,6 +101,16 @@ func (pc *PerClient) RetryAfter(key string) time.Duration {
 		return 0
 	}
 	return ra.RetryAfter()
+}
+
+// Decide reports whether the client identified by key may proceed, and if
+// not, how long until it may. It implements KeyedLimiter; ctx is unused
+// and the error is always nil.
+func (pc *PerClient) Decide(ctx context.Context, key string) (Decision, error) {
+	if pc.Allow(key) {
+		return Decision{Allowed: true}, nil
+	}
+	return Decision{RetryAfter: pc.RetryAfter(key)}, nil
 }
 
 // sweep removes clients idle for at least idleTimeout. It runs at most

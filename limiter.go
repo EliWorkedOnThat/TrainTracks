@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"context"
 	"math"
 	"time"
 )
@@ -16,7 +17,19 @@ type RetryAfterer interface {
 	RetryAfter() time.Duration
 }
 
-// Compile-time checks that each algorithm satisfies Limiter and RetryAfterer.
+// Decision is the result of asking a KeyedLimiter about one request.
+type Decision struct {
+	Allowed    bool
+	RetryAfter time.Duration // how long until allowed; 0 if allowed or unknown
+}
+
+// KeyedLimiter limits many clients at once, each identified by a key.
+// PerClient and the limiters in ttredis implement it.
+type KeyedLimiter interface {
+	Decide(ctx context.Context, key string) (Decision, error)
+}
+
+// Compile-time checks that each type satisfies the interfaces it should.
 var (
 	_ Limiter = (*TokenBucket)(nil)
 	_ Limiter = (*FixedWindow)(nil)
@@ -31,6 +44,8 @@ var (
 	_ RetryAfterer = (*SlidingWindowCounter)(nil)
 	_ RetryAfterer = (*LeakyBucket)(nil)
 	_ RetryAfterer = (*TrafficLight)(nil)
+
+	_ KeyedLimiter = (*PerClient)(nil)
 )
 
 // secondsToWait converts a wait in seconds to a Duration, rounded up

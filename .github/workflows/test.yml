@@ -28,3 +28,29 @@ jobs:
 
       - name: Test
         run: go test -race ./...
+
+  # The Lua scripts on a real Redis (the main tests use an in-memory fake).
+  redis:
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Test against Redis
+        run: go test -race -run RealRedis ./ttredis/
+        env:
+          TTREDIS_REDIS_ADDR: localhost:6379

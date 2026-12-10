@@ -252,6 +252,49 @@ if !fw.Allow() {
 
 Your own `Limiter` can opt in by adding a `RetryAfter() time.Duration` method (the `RetryAfterer` interface). Without one, 429s are sent without the header.
 
+## Redis: one limit across many servers
+
+The limiters above keep their counts in memory, so each copy of your app counts on its own: with 3 servers behind a load balancer, a client gets 3 times the limit. Package `ttredis` keeps the counts in Redis instead, so every server shares one limit per client.
+
+```go
+import (
+    traintracks "github.com/EliWorkedOnThat/TrainTracks"
+    "github.com/EliWorkedOnThat/TrainTracks/ttredis"
+    "github.com/redis/go-redis/v9"
+)
+
+client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+
+limiter, err := ttredis.NewFixedWindow(client, "api", traintracks.FixedWindowConfig{
+    Timeframe: time.Minute,
+    Capacity:  100,
+})
+if err != nil {
+    log.Fatal(err)
+}
+
+d, err := limiter.Decide(ctx, "ip:203.0.113.7")
+if err != nil {
+    // Redis is down or too slow: decide whether to let the request through.
+}
+if !d.Allowed {
+    fmt.Println("try again in", d.RetryAfter)
+}
+```
+
+All six algorithms are there (`NewTokenBucket`, `NewLeakyBucket`, `NewSlidingWindow`, `NewSlidingWindowCounter`, `NewTrafficLight`), and they take the same configs as the in-memory ones. Presets work too: `ttredis.NewFixedWindow(client, "api", traintracks.FixedWindowPreset(traintracks.Medium))`.
+
+How it differs from the in-memory limiters:
+
+- **One limiter handles every client.** Pass the client's key to `Decide`; there's no `PerClient` to set up.
+- **`Decide` returns an error,** because Redis can be down or slow. Use `ctx` to set how long to wait for it.
+- **The name keeps limiters apart.** Keys are stored as `traintracks:<name>:<key>`, so two limiters with different names never share counts. Give each limiter its own name, and don't reuse a name for a different algorithm.
+- **Redis forgets idle clients on its own.** Each key expires once its state no longer matters, so there's no `IdleTimeout` to set.
+- **Windows start at each client's first request,** not when the limiter is created. For the token bucket, a client idle long enough to refill completely starts again with `InitialTokenCount`.
+- **The sliding window log stores one entry per allowed request,** so large capacities use more Redis memory than the other algorithms.
+
+Each algorithm runs as a small Lua script inside Redis, so a decision is one round trip and can't be split by another server's request. Requires Redis 5 or newer. Works with `*redis.Client`, `*redis.ClusterClient` and `*redis.Ring`.
+
 ## Errors
 
 Constructors check their config and return every problem at once, joined into one error. Check for a specific problem with `errors.Is`:
@@ -275,6 +318,10 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
 | `ErrInvalidIdleTimeout` | `PerClientConfig.IdleTimeout` is negative |
+| `ErrNilPerClient` | `MiddlewareConfig.PerClient` is nil |
+| `ErrNilKey` | `MiddlewareConfig.Key` is nil |
+| `ttredis.ErrNilClient` | The Redis client passed to a `ttredis` constructor is nil |
+| `ttredis.ErrEmptyName` | The name passed to a `ttredis` constructor is empty |
 
 ## Known limitations
 
