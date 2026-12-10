@@ -181,14 +181,22 @@ pc.Allow("user_99") // a separate limit for user_99
 mux := http.NewServeMux()
 mux.HandleFunc("/", hello)
 
-limit := traintracks.Middleware(pc, traintracks.ByIP)
+limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
+    PerClient: pc,
+    Key:       traintracks.ByIP,
+})
+if err != nil {
+    log.Fatal(err)
+}
 http.ListenAndServe(":8080", limit(mux))
 ```
 
-To limit by client ID instead of IP, change one argument:
+`Middleware` returns an error if `PerClient` or `Key` is missing (`ErrNilPerClient`, `ErrNilKey`).
+
+To limit by client ID instead of IP, change the key:
 
 ```go
-limit := traintracks.Middleware(pc, traintracks.ByHeader("X-API-Key"))
+Key: traintracks.ByHeader("X-API-Key"),
 ```
 
 | Key function | Keys requests by |
@@ -202,6 +210,29 @@ Responses:
 
 - **429 Too Many Requests**: the client is over its limit. A `Retry-After` header says how many seconds to wait, rounded up.
 - **400 Bad Request**: the `KeyFunc` found no key, for example a missing header. Requests without a key are rejected rather than let through, so leaving out a header can't be used to skip the limit.
+
+### Custom responses
+
+To send your own response instead, set `OnLimited` and `OnMissingKey`. Leave either one out to keep the default.
+
+```go
+limit, err := traintracks.Middleware(traintracks.MiddlewareConfig{
+    PerClient: pc,
+    Key:       traintracks.ByHeader("X-API-Key"),
+    OnLimited: func(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusTooManyRequests)
+        fmt.Fprintf(w, `{"error":"slow down","retry_in":%d}`, int(math.Ceil(wait.Seconds())))
+    },
+    OnMissingKey: func(w http.ResponseWriter, r *http.Request) {
+        http.Error(w, "API key required", http.StatusUnauthorized)
+    },
+})
+```
+
+`wait` is how long until the client may retry (`0` if the limiter doesn't implement `RetryAfterer`). The `Retry-After` header is already set when your function runs.
+
+> **Write the status code yourself.** Your function must call `w.WriteHeader` (or `http.Error`). If it only writes a body, Go sends `200 OK`, and the client won't know it was limited.
 
 `Middleware` returns the standard `func(http.Handler) http.Handler` shape, so it works with routers that accept middleware, such as chi's `r.Use`.
 

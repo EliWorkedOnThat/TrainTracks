@@ -1,12 +1,31 @@
 package traintracks
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+// Config
+
+func TestMiddlewareConfig(t *testing.T) {
+	pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter { return nil }}))
+
+	if _, err := Middleware(MiddlewareConfig{PerClient: pc, Key: ByIP}); err != nil {
+		t.Errorf("valid config: got %v", err)
+	}
+
+	_, err := Middleware(MiddlewareConfig{})
+	if !errors.Is(err, ErrNilPerClient) || !errors.Is(err, ErrNilKey) {
+		t.Errorf("empty config: got %v, want both ErrNilPerClient and ErrNilKey", err)
+	}
+}
+
+// Behavior
 
 // newTestServer limits each client to 2 requests per hour and counts the
 // requests that reach the handler.
@@ -20,7 +39,8 @@ func newTestServer(key KeyFunc) (http.Handler, *int) {
 		reached++
 	})
 
-	return Middleware(pc, key)(handler), &reached
+	mw := must(Middleware(MiddlewareConfig{PerClient: pc, Key: key}))
+	return mw(handler), &reached
 }
 
 // send makes one request from remoteAddr and returns the status code.
@@ -111,7 +131,8 @@ func TestMiddlewareRetryAfterRoundsUp(t *testing.T) {
 		pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
 			return must(NewTokenBucket(TokenBucketConfig{Capacity: 1, RefillRate: 4, InitialTokenCount: 1}))
 		}}))
-		h := Middleware(pc, ByIP)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		mw := must(Middleware(MiddlewareConfig{PerClient: pc, Key: ByIP}))
+		h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 
 		var w *httptest.ResponseRecorder
 		for range 2 {
@@ -123,6 +144,59 @@ func TestMiddlewareRetryAfterRoundsUp(t *testing.T) {
 
 		if got := w.Header().Get("Retry-After"); got != "1" { // 0.25s
 			t.Errorf("Retry-After = %q, want 1", got)
+		}
+	})
+}
+
+// Custom responses
+
+func TestMiddlewareCustomResponses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
+			return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Minute, Capacity: 1}))
+		}}))
+		mw := must(Middleware(MiddlewareConfig{
+			PerClient: pc,
+			Key:       ByHeader("X-API-Key"),
+			OnLimited: func(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprintf(w, `{"retry_in":%d}`, int(wait.Seconds()))
+			},
+			OnMissingKey: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, "api key required")
+			},
+		}))
+		h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+		get := func(header http.Header) *httptest.ResponseRecorder {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header = header
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w
+		}
+
+		w := get(nil)
+		if w.Code != http.StatusUnauthorized || w.Body.String() != "api key required" {
+			t.Errorf("missing key: got %d %q, want 401 \"api key required\"", w.Code, w.Body.String())
+		}
+
+		key := http.Header{"X-Api-Key": {"abc123"}}
+		get(key)
+		w = get(key)
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("limited: got %d, want 429", w.Code)
+		}
+		if got := w.Body.String(); got != `{"retry_in":60}` {
+			t.Errorf("limited body = %q, want {\"retry_in\":60}", got)
+		}
+		if got := w.Header().Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		if got := w.Header().Get("Retry-After"); got != "60" { // still set for custom handlers
+			t.Errorf("Retry-After = %q, want 60", got)
 		}
 	})
 }
