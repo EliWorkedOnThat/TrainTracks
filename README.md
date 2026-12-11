@@ -353,6 +353,23 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ttredis.ErrNilClient` | The Redis client passed to a `ttredis` constructor is nil |
 | `ttredis.ErrEmptyName` | The name passed to a `ttredis` constructor is empty |
 
+## Performance
+
+A call to `Allow()` takes 11–19 ns for every algorithm except the sliding window log, and allocates no memory. When 12 goroutines share one limiter, each call takes about 37 ns, because they take turns at its lock.
+
+| Algorithm | allow | reject | parallel |
+|---|---|---|---|
+| FixedWindow | 11.7 ns | 11.3 ns | 37.0 ns |
+| TrafficLight | 12.0 ns | 11.5 ns | 36.8 ns |
+| LeakyBucket | 12.4 ns | 12.2 ns | 37.2 ns |
+| SlidingWindowCounter | 12.7 ns | 12.1 ns | 37.7 ns |
+| TokenBucket | 15.4 ns | 18.8 ns | 40.3 ns |
+| SlidingWindow (log) | 54.9 ns | 15.9 ns | 108 ns |
+
+Measured on an AMD Ryzen 5 5600 with Go 1.26.2. `allow` and `reject` use one goroutine; `parallel` uses 12 sharing one limiter. SlidingWindow is slower because it stores a timestamp for every allowed request. If you want a sliding window at the speed of the others, use SlidingWindowCounter, which estimates the count instead of storing each request.
+
+For how these were measured and how to run them yourself, see [BENCHMARKS.md](https://github.com/EliWorkedOnThat/TrainTracks/blob/master/BENCHMARKS.md).
+
 ## Known limitations
 
 - **`PerClient` keeps every client by default.** With `IdleTimeout` at 0, each new key adds a limiter that stays in memory. Set `IdleTimeout` for long-running servers.
