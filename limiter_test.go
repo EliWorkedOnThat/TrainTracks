@@ -80,3 +80,44 @@ func checkWait(t *testing.T, l Limiter, want time.Duration) {
 		t.Errorf("rejected after waiting RetryAfter (%v)", got)
 	}
 }
+
+// benchLimiter runs the same three benchmarks for any algorithm, each on a
+// fresh limiter. allowing must never run out during a run; rejecting must
+// already be used up and stay that way. Both are checked, so a bad config
+// fails instead of quietly timing the wrong path.
+func benchLimiter(b *testing.B, allowing, rejecting func() Limiter) {
+	b.Run("allow", func(b *testing.B) {
+		l := allowing()
+		for b.Loop() {
+			l.Allow()
+		}
+		if !l.Allow() {
+			b.Fatal("ran out during the benchmark: raise the limit")
+		}
+	})
+
+	b.Run("reject", func(b *testing.B) {
+		l := rejecting()
+		if l.Allow() {
+			b.Fatal("allowed a request: must start used up")
+		}
+		for b.Loop() {
+			l.Allow()
+		}
+		if l.Allow() {
+			b.Fatal("allowed a request after the benchmark: slow the refill")
+		}
+	})
+
+	b.Run("parallel", func(b *testing.B) {
+		l := allowing()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				l.Allow()
+			}
+		})
+		if !l.Allow() {
+			b.Fatal("ran out during the benchmark: raise the limit")
+		}
+	})
+}

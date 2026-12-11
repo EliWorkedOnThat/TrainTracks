@@ -153,25 +153,17 @@ func TestFixedWindowConcurrent(t *testing.T) {
 
 // Benchmarks
 
-// Never fills up, so every call is allowed.
-func BenchmarkFixedWindowAllow(b *testing.B) {
-	fw := must(NewFixedWindow(FixedWindowConfig{
-		Timeframe: 30 * time.Second,
-		Capacity:  math.MaxInt,
-	}))
-	for b.Loop() {
-		fw.Allow()
-	}
-}
-
-// The one slot is used up before timing, so every call is rejected.
-func BenchmarkFixedWindowReject(b *testing.B) {
-	fw := must(NewFixedWindow(FixedWindowConfig{
-		Timeframe: 30 * time.Second,
-		Capacity:  1,
-	}))
-	fw.Allow()
-	for b.Loop() {
-		fw.Allow()
-	}
+func BenchmarkFixedWindow(b *testing.B) {
+	benchLimiter(b,
+		// Never fills up, and the window never resets during a run.
+		func() Limiter {
+			return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Hour, Capacity: math.MaxInt}))
+		},
+		// The only slot is used up before timing.
+		func() Limiter {
+			fw := must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Hour, Capacity: 1}))
+			fw.Allow()
+			return fw
+		},
+	)
 }

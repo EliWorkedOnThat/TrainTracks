@@ -116,3 +116,20 @@ func TestLeakyBucketConcurrent(t *testing.T) {
 		}
 	})
 }
+
+// Benchmarks
+
+func BenchmarkLeakyBucket(b *testing.B) {
+	benchLimiter(b,
+		// Holds more than a run can pour in.
+		func() Limiter {
+			return must(NewLeakyBucket(LeakyBucketConfig{LeakRate: 1, Capacity: math.MaxInt}))
+		},
+		// Filled before timing, and drains one unit per ~30 years.
+		func() Limiter {
+			lb := must(NewLeakyBucket(LeakyBucketConfig{LeakRate: 1e-9, Capacity: 1}))
+			lb.Allow()
+			return lb
+		},
+	)
+}

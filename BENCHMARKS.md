@@ -26,23 +26,48 @@ Numbers depend on the machine. Compare them only with results from the same mach
 
 ## Results
 
-Each number is the median of 5 runs. All runs are single-goroutine, so the lock is never contended.
+Each number is the median of 5 runs, in nanoseconds per `Allow()` call. `parallel` is 12 goroutines sharing one limiter.
 
-| Benchmark | What it measures | ns/op | B/op | allocs/op |
+| Algorithm | allow | reject | parallel | B/op (allow) |
 |---|---|---|---|---|
-| `FixedWindowAllow` | `Allow()` when there is room (Capacity `math.MaxInt`) | 11.3 | 0 | 0 |
-| `FixedWindowReject` | `Allow()` when the window is full (Capacity 1) | 11.2 | 0 | 0 |
+| FixedWindow | 11.7 | 11.3 | 37.0 | 0 |
+| TrafficLight | 12.0 | 11.5 | 36.8 | 0 |
+| LeakyBucket | 12.4 | 12.2 | 37.2 | 0 |
+| SlidingWindowCounter | 12.7 | 12.1 | 37.7 | 0 |
+| TokenBucket | 15.4 | 18.8 | 40.3 | 0 |
+| SlidingWindow (log) | 54.9 | 15.9 | 108 | 110 |
+
+No benchmark allocates on the reject path. `allocs/op` is 0 everywhere; see SlidingWindow below for why it can show 0 allocations and still use memory.
+
+## How the benchmarks are built
+
+Each algorithm has one `BenchmarkX` function that passes two configs to the shared `benchLimiter` helper in `limiter_test.go`. The helper runs three sub-benchmarks, the same way for every algorithm. The layout follows other Go rate limiters such as [sethvargo/go-limiter](https://github.com/sethvargo/go-limiter) and [clipperhouse/rate](https://github.com/clipperhouse/rate).
+
+| Sub-benchmark | Setup | Measures |
+|---|---|---|
+| `allow` | A limit so large it is never reached | The allowed path, one goroutine |
+| `reject` | The limiter is used up before timing starts | The rejected path, one goroutine |
+| `parallel` | Same as `allow`, run with `b.RunParallel` | Many goroutines sharing one limiter |
+
+Most libraries only measure the allowed path. `reject` is included here because a limiter does most of its work rejecting requests during an attack.
+
+To keep the comparison fair:
+
+- Every algorithm is called through the `Limiter` interface, the same way `PerClient` and the middleware call it.
+- Windows and cycles are one hour long, so none resets during a run.
+- `benchLimiter` checks that the `allow` limiter still allows after the run and that the `reject` limiter rejects before and after. A config that drifts onto the wrong path fails the benchmark instead of reporting a misleading number.
 
 ## Findings
 
-- **No allocations.** `Allow()` creates no garbage, so it adds no garbage-collector work under heavy traffic.
-- **Allowed and rejected calls cost the same.** Most of the ~11 ns goes to `mu.Lock()`/`Unlock()` and `time.Now()`, which both paths do first. The counter check after that is almost free.
-- **For scale:** an HTTP request takes thousands of nanoseconds to handle, so ~11 ns of limiting is a tiny fraction of it.
+- **Five of the six algorithms cost about the same: 11 to 16 ns.** Most of that goes to `mu.Lock()`/`Unlock()` and `time.Now()`, which every algorithm does first. The algorithm's own math is a small part.
+- **No garbage in five of six.** Those `Allow()` calls create nothing for the garbage collector to clean up.
+- **TokenBucket is a little slower, and slower still when rejecting.** It does floating-point refill math on every call, and each rejection also sets the cooldown time.
+- **SlidingWindow (log) is the expensive one.** It stores a timestamp for every allowed request. The `allow` benchmark uses a 1 ms window, so old timestamps expire while new ones arrive, as in real traffic. Every so often the list needs a bigger backing array and gets copied. That happens rarely enough that `allocs/op` rounds to 0, but it averages 110 bytes and roughly 40 ns extra per call. Its rejections are cheap, because rejected requests are not stored. A fixed-size ring buffer would remove the copying; that is a possible improvement.
+- **Sharing one limiter costs about 3x.** With 12 goroutines calling one limiter, each call takes ~37 ns, because the goroutines wait for each other at the lock. SlidingWindow's slower calls hold the lock longer, so it suffers most.
+- **For scale:** an HTTP request takes thousands of nanoseconds to handle, so even 100 ns of limiting is a small fraction of it.
 
 ## Still to measure
 
-- The other five algorithms
-- Many goroutines at once (`b.RunParallel`)
-- `PerClient` with 10, 10k and 1M clients
+- `PerClient` with 10, 10k and 1M clients. As in the libraries above, generate the keys before timing and cycle through them with `keys[i%len(keys)]`.
 - The full middleware
 - `ttredis` against a real Redis

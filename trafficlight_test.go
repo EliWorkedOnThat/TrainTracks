@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -167,4 +168,21 @@ func TestTrafficLightConcurrent(t *testing.T) {
 			t.Errorf("allowed %d of 1000, want 60", got)
 		}
 	})
+}
+
+// Benchmarks
+
+func BenchmarkTrafficLight(b *testing.B) {
+	benchLimiter(b,
+		// Green for the whole run and never fills up.
+		func() Limiter {
+			return must(NewTrafficLight(TrafficLightConfig{Capacity: math.MaxInt, GreenTime: time.Hour, RedTime: time.Hour}))
+		},
+		// Still green, but the only slot is used up before timing.
+		func() Limiter {
+			tl := must(NewTrafficLight(TrafficLightConfig{Capacity: 1, GreenTime: time.Hour, RedTime: time.Hour}))
+			tl.Allow()
+			return tl
+		},
+	)
 }

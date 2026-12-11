@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -165,4 +166,21 @@ func TestSlidingWindowCounterConcurrent(t *testing.T) {
 			t.Errorf("allowed %d of 1000, want 60", got)
 		}
 	})
+}
+
+// Benchmarks
+
+func BenchmarkSlidingWindowCounter(b *testing.B) {
+	benchLimiter(b,
+		// Never fills up, and the window never rolls over during a run.
+		func() Limiter {
+			return must(NewSlidingWindowCounter(SlidingWindowCounterConfig{Window: time.Hour, Capacity: math.MaxInt}))
+		},
+		// The only slot is used up before timing.
+		func() Limiter {
+			swc := must(NewSlidingWindowCounter(SlidingWindowCounterConfig{Window: time.Hour, Capacity: 1}))
+			swc.Allow()
+			return swc
+		},
+	)
 }

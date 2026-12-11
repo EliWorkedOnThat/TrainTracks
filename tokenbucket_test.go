@@ -216,3 +216,26 @@ func TestTokenBucketConcurrent(t *testing.T) {
 		}
 	})
 }
+
+// Benchmarks
+
+func BenchmarkTokenBucket(b *testing.B) {
+	benchLimiter(b,
+		// Starts with more tokens than a run can spend.
+		func() Limiter {
+			return must(NewTokenBucket(TokenBucketConfig{
+				Capacity:          math.MaxInt,
+				RefillRate:        1,
+				InitialTokenCount: math.MaxInt,
+			}))
+		},
+		// Starts empty and earns one token per ~30 years. No cooldown, so
+		// every call takes the "out of tokens" path.
+		func() Limiter {
+			return must(NewTokenBucket(TokenBucketConfig{
+				Capacity:   1,
+				RefillRate: 1e-9,
+			}))
+		},
+	)
+}
