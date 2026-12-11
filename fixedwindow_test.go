@@ -1,6 +1,7 @@
 package traintracks
 
 import (
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -148,4 +149,29 @@ func TestFixedWindowConcurrent(t *testing.T) {
 			t.Errorf("allowed %d of 1000, want 60", got)
 		}
 	})
+}
+
+// Benchmarks
+
+// Never fills up, so every call is allowed.
+func BenchmarkFixedWindowAllow(b *testing.B) {
+	fw := must(NewFixedWindow(FixedWindowConfig{
+		Timeframe: 30 * time.Second,
+		Capacity:  math.MaxInt,
+	}))
+	for b.Loop() {
+		fw.Allow()
+	}
+}
+
+// The one slot is used up before timing, so every call is rejected.
+func BenchmarkFixedWindowReject(b *testing.B) {
+	fw := must(NewFixedWindow(FixedWindowConfig{
+		Timeframe: 30 * time.Second,
+		Capacity:  1,
+	}))
+	fw.Allow()
+	for b.Loop() {
+		fw.Allow()
+	}
 }
