@@ -4,7 +4,7 @@
 
 Rate limiting for Go: six algorithms behind one small interface, ready-made presets, per-client limits, and HTTP middleware.
 
-> **Status:** pre-v1. The API may change before the first tagged release.
+> **Status:** pre-v1 (v0.x). It is tested and usable, but the API may still change before v1.0.0. Minor versions (v0.6 → v0.7) may break code; patch versions won't.
 
 ```go
 limiter, _ := traintracks.NewFixedWindow(traintracks.FixedWindowConfig{
@@ -367,6 +367,21 @@ A call to `Allow()` takes 11–19 ns for every algorithm except the sliding wind
 | SlidingWindow (log) | 54.9 ns | 15.9 ns | 108 ns |
 
 Measured on an AMD Ryzen 5 5600 with Go 1.26.2. `allow` and `reject` use one goroutine; `parallel` uses 12 sharing one limiter. SlidingWindow is slower because it stores a timestamp for every allowed request. If you want a sliding window at the speed of the others, use SlidingWindowCounter, which estimates the count instead of storing each request.
+
+### PerClient and middleware
+
+| | per call |
+|---|---|
+| `PerClient`, 1 client | 28 ns |
+| `PerClient`, 1,000,000 clients | 188 ns |
+| `Middleware`, allowed request | 47 ns |
+| `Middleware`, rejected request (429) | 384 ns |
+
+`PerClient` adds about 17 ns to the limiter, and the middleware about 18 ns more. Neither allocates memory on an allowed request. With a million clients, calls slow down because the clients no longer fit in the CPU cache. `PerClient` uses one lock for all its clients, so with many goroutines calling at once they wait for each other (126 ns per call with 12 goroutines).
+
+### Redis
+
+With `ttredis`, every `Decide` is a round trip to Redis, and that round trip is almost the whole cost. On the machine above, with Redis in Docker Desktop, a call took about 0.4 ms for every algorithm, about the same as a Redis `PING`. With 12 goroutines calling at once, one process made about 14,000 decisions per second. Your numbers depend mostly on the network between your servers and Redis, so measure your own setup.
 
 For how these were measured and how to run them yourself, see [BENCHMARKS.md](https://github.com/EliWorkedOnThat/TrainTracks/blob/master/BENCHMARKS.md).
 

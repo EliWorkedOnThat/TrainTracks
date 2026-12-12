@@ -10,15 +10,21 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// TestRealRedis checks the scripts on a real Redis, using the real clock.
-// It runs only when TTREDIS_REDIS_ADDR is set, e.g. "localhost:6379".
-func TestRealRedis(t *testing.T) {
+// realRedis connects to the Redis at TTREDIS_REDIS_ADDR, e.g. "localhost:6379",
+// or skips tb when it isn't set.
+func realRedis(tb testing.TB) *redis.Client {
 	addr := os.Getenv("TTREDIS_REDIS_ADDR")
 	if addr == "" {
-		t.Skip("TTREDIS_REDIS_ADDR not set")
+		tb.Skip("TTREDIS_REDIS_ADDR not set")
 	}
 	client := redis.NewClient(&redis.Options{Addr: addr})
-	t.Cleanup(func() { client.Close() })
+	tb.Cleanup(func() { client.Close() })
+	return client
+}
+
+// TestRealRedis checks the scripts on a real Redis, using the real clock.
+func TestRealRedis(t *testing.T) {
+	client := realRedis(t)
 
 	// Short timings so the test can wait them out for real.
 	ms := time.Millisecond
@@ -68,4 +74,132 @@ func TestRealRedis(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Benchmarks
+
+// fresh returns a name no earlier run has used, so old keys don't interfere.
+func fresh() string {
+	return "bench-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// big is more requests than a run makes, yet small enough for Lua's
+// float math (math.MaxInt would lose precision in the scripts).
+const big = 1 << 30
+
+// benchRedis times Decide for one client that is always allowed, one that
+// is always rejected, and many goroutines sharing the allowed path.
+func benchRedis(b *testing.B, allowing, rejecting func(c *redis.Client, name string) traintracks.KeyedLimiter) {
+	client := realRedis(b)
+
+	b.Run("allow", func(b *testing.B) {
+		l := allowing(client, fresh())
+		for b.Loop() {
+			l.Decide(b.Context(), "alice")
+		}
+		if d, err := l.Decide(b.Context(), "alice"); err != nil || !d.Allowed {
+			b.Fatalf("after the benchmark: got %+v, %v, want allowed", d, err)
+		}
+	})
+
+	b.Run("reject", func(b *testing.B) {
+		l := rejecting(client, fresh())
+		l.Decide(b.Context(), "alice") // use up the only slot
+		for b.Loop() {
+			l.Decide(b.Context(), "alice")
+		}
+		if d, err := l.Decide(b.Context(), "alice"); err != nil || d.Allowed {
+			b.Fatalf("after the benchmark: got %+v, %v, want rejected", d, err)
+		}
+	})
+
+	// Requests wait on the network, not each other, so many at once
+	// share the round trip time.
+	b.Run("parallel", func(b *testing.B) {
+		l := allowing(client, fresh())
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				l.Decide(b.Context(), "alice")
+			}
+		})
+		if d, err := l.Decide(b.Context(), "alice"); err != nil || !d.Allowed {
+			b.Fatalf("after the benchmark: got %+v, %v, want allowed", d, err)
+		}
+	})
+}
+
+// BenchmarkRedisPing is the round trip alone, without a script.
+// Subtract it from the others to see what the script costs.
+func BenchmarkRedisPing(b *testing.B) {
+	client := realRedis(b)
+	for b.Loop() {
+		client.Ping(b.Context())
+	}
+}
+
+func BenchmarkRedisFixedWindow(b *testing.B) {
+	benchRedis(b,
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewFixedWindow(c, n, traintracks.FixedWindowConfig{Timeframe: time.Hour, Capacity: big}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewFixedWindow(c, n, traintracks.FixedWindowConfig{Timeframe: time.Hour, Capacity: 1}))
+		},
+	)
+}
+
+func BenchmarkRedisTokenBucket(b *testing.B) {
+	benchRedis(b,
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewTokenBucket(c, n, traintracks.TokenBucketConfig{Capacity: big, RefillRate: 1, InitialTokenCount: big}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewTokenBucket(c, n, traintracks.TokenBucketConfig{Capacity: 1, RefillRate: 1e-9, InitialTokenCount: 1}))
+		},
+	)
+}
+
+func BenchmarkRedisLeakyBucket(b *testing.B) {
+	benchRedis(b,
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewLeakyBucket(c, n, traintracks.LeakyBucketConfig{LeakRate: 1, Capacity: big}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewLeakyBucket(c, n, traintracks.LeakyBucketConfig{LeakRate: 1e-9, Capacity: 1}))
+		},
+	)
+}
+
+func BenchmarkRedisSlidingWindow(b *testing.B) {
+	benchRedis(b,
+		// Short window, so old times expire instead of growing the list forever.
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewSlidingWindow(c, n, traintracks.SlidingWindowConfig{Window: time.Millisecond, Capacity: big}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewSlidingWindow(c, n, traintracks.SlidingWindowConfig{Window: time.Hour, Capacity: 1}))
+		},
+	)
+}
+
+func BenchmarkRedisSlidingWindowCounter(b *testing.B) {
+	benchRedis(b,
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewSlidingWindowCounter(c, n, traintracks.SlidingWindowCounterConfig{Window: time.Hour, Capacity: big}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewSlidingWindowCounter(c, n, traintracks.SlidingWindowCounterConfig{Window: time.Hour, Capacity: 1}))
+		},
+	)
+}
+
+func BenchmarkRedisTrafficLight(b *testing.B) {
+	benchRedis(b,
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewTrafficLight(c, n, traintracks.TrafficLightConfig{Capacity: big, GreenTime: time.Hour, RedTime: time.Hour}))
+		},
+		func(c *redis.Client, n string) traintracks.KeyedLimiter {
+			return must(NewTrafficLight(c, n, traintracks.TrafficLightConfig{Capacity: 1, GreenTime: time.Hour, RedTime: time.Hour}))
+		},
+	)
 }

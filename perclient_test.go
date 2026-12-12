@@ -1,6 +1,9 @@
 package traintracks
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,5 +179,53 @@ func TestPerClientConcurrent(t *testing.T) {
 		if alice.Load() != 60 || bob.Load() != 60 {
 			t.Errorf("allowed alice %d, bob %d, want 60 each", alice.Load(), bob.Load())
 		}
+	})
+}
+
+// Benchmarks
+
+// benchPerClient builds a PerClient whose limiters never fill up,
+// plus n client keys that are already known to it.
+func benchPerClient(n int) (*PerClient, []string) {
+	pc := must(NewPerClient(PerClientConfig{
+		NewLimiter: func() Limiter {
+			return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Hour, Capacity: math.MaxInt}))
+		},
+	}))
+
+	keys := make([]string, n)
+	for i := range keys {
+		keys[i] = "client-" + strconv.Itoa(i)
+		pc.Allow(keys[i]) // warm up: create the limiter before timing
+	}
+	return pc, keys
+}
+
+func BenchmarkPerClient(b *testing.B) {
+	// clients=1 is the wrapper's own cost; bigger maps add cache misses.
+	for _, n := range []int{1, 10, 10_000, 1_000_000} {
+		b.Run(fmt.Sprintf("clients=%d", n), func(b *testing.B) {
+			pc, keys := benchPerClient(n)
+			i := 0
+			for b.Loop() {
+				pc.Allow(keys[i%n])
+				i++
+			}
+			if len(pc.clients) != n {
+				b.Fatalf("got %d clients, want %d", len(pc.clients), n)
+			}
+		})
+	}
+
+	// All goroutines share pc.mu, so this shows lock contention.
+	b.Run("parallel", func(b *testing.B) {
+		pc, keys := benchPerClient(10_000)
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+			for pb.Next() {
+				pc.Allow(keys[i%len(keys)])
+				i++
+			}
+		})
 	})
 }

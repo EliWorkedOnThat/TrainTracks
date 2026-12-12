@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -252,4 +253,59 @@ func TestMiddlewareOnError(t *testing.T) {
 	if got == nil || got.Error() != "redis down" {
 		t.Errorf("OnError got %v, want the limiter's error", got)
 	}
+}
+
+// Benchmarks
+
+// discardWriter is a ResponseWriter that throws the body away. Unlike
+// httptest.ResponseRecorder, its memory doesn't grow over millions of requests.
+type discardWriter struct{ header http.Header }
+
+func (w *discardWriter) Header() http.Header         { return w.header }
+func (w *discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *discardWriter) WriteHeader(int)             {}
+
+// benchServer limits each client to capacity requests per hour, in front
+// of a handler that does nothing.
+func benchServer(capacity int) http.Handler {
+	pc := must(NewPerClient(PerClientConfig{NewLimiter: func() Limiter {
+		return must(NewFixedWindow(FixedWindowConfig{Timeframe: time.Hour, Capacity: capacity}))
+	}}))
+	mw := must(Middleware(MiddlewareConfig{Limiter: pc, Key: ByIP}))
+	return mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+}
+
+func BenchmarkMiddleware(b *testing.B) {
+	const addr = "203.0.113.7:1234"
+
+	// One client that never runs out: the cost added to every passing request.
+	b.Run("allow", func(b *testing.B) {
+		h := benchServer(math.MaxInt)
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = addr
+		w := &discardWriter{header: http.Header{}}
+		for b.Loop() {
+			h.ServeHTTP(w, r)
+		}
+		if code := send(h, addr, nil); code != http.StatusOK {
+			b.Fatalf("got %d after the benchmark, want 200", code)
+		}
+	})
+
+	// One client already over the limit: 429 with Retry-After every time.
+	b.Run("reject", func(b *testing.B) {
+		h := benchServer(1)
+		if code := send(h, addr, nil); code != http.StatusOK {
+			b.Fatalf("first request got %d, want 200", code)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = addr
+		w := &discardWriter{header: http.Header{}}
+		for b.Loop() {
+			h.ServeHTTP(w, r)
+		}
+		if code := send(h, addr, nil); code != http.StatusTooManyRequests {
+			b.Fatalf("got %d after the benchmark, want 429", code)
+		}
+	})
 }
