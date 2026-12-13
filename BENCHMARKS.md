@@ -55,11 +55,13 @@ Nanoseconds per `Allow(key)` call, median of 5 runs. Each client has a FixedWind
 
 | Benchmark | ns/op | B/op |
 |---|---|---|
-| `clients=1` | 28.4 | 0 |
-| `clients=10` | 33.7 | 0 |
-| `clients=10000` | 59.3 | 0 |
-| `clients=1000000` | 188 | 0 |
-| `parallel` (12 goroutines, 10,000 clients) | 126 | 0 |
+| `clients=1` | 34.8 | 0 |
+| `clients=10` | 34.7 | 0 |
+| `clients=10000` | 51.9 | 0 |
+| `clients=1000000` | 168 | 0 |
+| `parallel` (12 goroutines, 10,000 clients) | 12.9 | 0 |
+
+Before sharding (one lock for all clients), `parallel` was 126 ns and `clients=1` was 28.4 ns.
 
 ### Middleware
 
@@ -67,8 +69,8 @@ Nanoseconds per request through `Middleware` with `PerClient`, `ByIP` and an emp
 
 | Benchmark | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| `allow` (200) | 46.9 | 0 | 0 |
-| `reject` (429 with Retry-After) | 384 | 68 | 5 |
+| `allow` (200) | 60.6 | 0 | 0 |
+| `reject` (429 with Retry-After) | 399 | 68 | 5 |
 
 ### ttredis
 
@@ -122,16 +124,15 @@ To keep the comparison fair:
 - **SlidingWindow (log) is the expensive one.** It stores a timestamp for every allowed request. The `allow` benchmark uses a 1 ms window, so old timestamps expire while new ones arrive, as in real traffic. Every so often the list needs a bigger backing array and gets copied. That happens rarely enough that `allocs/op` rounds to 0, but it averages 110 bytes and roughly 40 ns extra per call. Its rejections are cheap, because rejected requests are not stored. A fixed-size ring buffer would remove the copying; that is a possible improvement.
 - **Sharing one limiter costs about 3x.** With 12 goroutines calling one limiter, each call takes ~37 ns, because the goroutines wait for each other at the lock. SlidingWindow's slower calls hold the lock longer, so it suffers most.
 - **For scale:** an HTTP request takes thousands of nanoseconds to handle, so even 100 ns of limiting is a small fraction of it.
-- **PerClient adds about 17 ns per call** on top of the limiter: the lock, `time.Now()` and one map lookup (`clients=1`).
-- **A big map is slower even though the code is the same.** With 1 million clients each call takes ~188 ns, about 6x `clients=1`. The map and the limiters no longer fit in the CPU cache, so most calls wait on main memory.
-- **PerClient has one lock for all clients.** Under `parallel`, 12 goroutines take turns at it, so each call (~126 ns) is slower than with one goroutine. Splitting the lock into shards, chosen by hashing the key, would let different clients run at the same time. That is a possible improvement.
-- **The middleware adds about 18 ns** to an allowed request (key from `ByIP`, `Decide`), and allocates nothing.
-- **A 429 costs about 8x an allowed request** (~384 ns, 5 allocations): the `Retry-After` value, the headers `http.Error` sets, and its formatted body. A custom `OnLimited` that writes less is cheaper.
+- **PerClient adds about 23 ns per call** on top of the limiter: hashing the key to pick a shard, the shard's lock, `time.Now()` and one map lookup (`clients=1`).
+- **A big map is slower even though the code is the same.** With 1 million clients each call takes ~168 ns, about 5x `clients=1`. The map and the limiters no longer fit in the CPU cache, so most calls wait on main memory.
+- **Sharding makes PerClient scale.** Clients are split into 64 shards, each with its own lock, and a key's hash picks its shard. Under `parallel`, 12 goroutines now mostly use different locks, so each call takes ~13 ns instead of ~126 ns with one shared lock (about 10x). The cost is ~6 ns more per call with one goroutine, for hashing the key. The hash uses a random seed, so nobody can pick keys that all land in one shard.
+- **The middleware adds about 26 ns** to an allowed request (key from `ByIP`, `Decide`), and allocates nothing. Measured the same day, the middleware with the old single-lock `PerClient` took ~48 ns, so sharding costs an allowed request ~12 ns with one goroutine and pays off when requests arrive at the same time.
+- **A 429 costs about 7x an allowed request** (~399 ns, 5 allocations): the `Retry-After` value, the headers `http.Error` sets, and its formatted body. A custom `OnLimited` that writes less is cheaper.
 - **With Redis, the round trip is almost the whole cost.** A `Decide` takes about as long as a `PING`, and all six algorithms land within the run-to-run noise of each other. The algorithm choice barely matters for speed here; pick it for its behavior.
 - **Redis handles concurrent callers well.** 12 goroutines get ~6x the throughput of one (~70 µs per call instead of ~430 µs), because go-redis keeps a pool of connections and each request mostly waits on the network, not on the others. One process on this machine reached about 14,000 decisions per second.
 
 ## Ideas for later
 
 - Memory per client for each algorithm, to size `PerClient` for a given number of clients.
-- `PerClient` with a sharded lock, compared with the `parallel` result above.
 - ttredis with Redis running natively on Linux, to show the cost without Docker Desktop's virtual network.

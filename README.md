@@ -167,7 +167,7 @@ pc.Allow("user_99") // a separate limit for user_99
 
 `NewLimiter` is called the first time each key is seen. A key can be anything: an IP, a user ID, an API key.
 
-`IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. A client may stay in memory for up to twice `IdleTimeout`.
+`IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. Clients are split into 64 shards that clean up separately, each when one of its own clients makes a request. A client may stay in memory for up to twice `IdleTimeout`, or longer if no other client in its shard makes a request.
 
 > **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill (or drain) the bucket fully, a full green + red cycle, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
 
@@ -372,12 +372,13 @@ Measured on an AMD Ryzen 5 5600 with Go 1.26.2. `allow` and `reject` use one gor
 
 | | per call |
 |---|---|
-| `PerClient`, 1 client | 28 ns |
-| `PerClient`, 1,000,000 clients | 188 ns |
-| `Middleware`, allowed request | 47 ns |
-| `Middleware`, rejected request (429) | 384 ns |
+| `PerClient`, 1 client | 35 ns |
+| `PerClient`, 1,000,000 clients | 168 ns |
+| `PerClient`, 12 goroutines at once | 13 ns |
+| `Middleware`, allowed request | 61 ns |
+| `Middleware`, rejected request (429) | 399 ns |
 
-`PerClient` adds about 17 ns to the limiter, and the middleware about 18 ns more. Neither allocates memory on an allowed request. With a million clients, calls slow down because the clients no longer fit in the CPU cache. `PerClient` uses one lock for all its clients, so with many goroutines calling at once they wait for each other (126 ns per call with 12 goroutines).
+`PerClient` adds about 23 ns to the limiter, and the middleware about 26 ns more. Neither allocates memory on an allowed request. With a million clients, calls slow down because the clients no longer fit in the CPU cache. `PerClient` splits its clients into 64 shards with a lock each, so goroutines serving different clients rarely wait for each other: with 12 at once, a call takes 13 ns.
 
 ### Redis
 

@@ -77,9 +77,9 @@ func TestPerClientForgetsIdleClients(t *testing.T) {
 		pc.Allow("alice")
 
 		time.Sleep(time.Minute)
-		pc.Allow("bob") // runs the cleanup
+		pc.Allow(sameShardKey(pc, "alice")) // runs alice's shard's cleanup
 
-		if _, ok := pc.clients["alice"]; ok {
+		if hasClient(pc, "alice") {
 			t.Error("idle client alice was not removed")
 		}
 		if !pc.Allow("alice") {
@@ -111,10 +111,56 @@ func TestPerClientNeverForgetsWithoutIdleTimeout(t *testing.T) {
 		time.Sleep(24 * time.Hour)
 		pc.Allow("bob")
 
-		if len(pc.clients) != 2 {
-			t.Errorf("holds %d clients, want 2", len(pc.clients))
+		if n := clientCount(pc); n != 2 {
+			t.Errorf("holds %d clients, want 2", n)
 		}
 	})
+}
+
+func TestPerClientSpreadsClientsAcrossShards(t *testing.T) {
+	pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour}))
+	for i := range 10_000 {
+		pc.Allow(fmt.Sprint("client", i))
+	}
+
+	for i := range pc.shards {
+		if len(pc.shards[i].clients) == 0 {
+			t.Fatalf("shard %d is empty after 10000 clients", i)
+		}
+	}
+}
+
+// Shard helpers
+
+// clientCount returns how many clients pc holds across all shards.
+func clientCount(pc *PerClient) int {
+	n := 0
+	for i := range pc.shards {
+		s := &pc.shards[i]
+		s.mu.Lock()
+		n += len(s.clients)
+		s.mu.Unlock()
+	}
+	return n
+}
+
+// hasClient reports whether pc holds key.
+func hasClient(pc *PerClient, key string) bool {
+	s := pc.shardFor(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.clients[key]
+	return ok
+}
+
+// sameShardKey returns a key other than key that lands in key's shard.
+func sameShardKey(pc *PerClient, key string) string {
+	for i := 0; ; i++ {
+		k := fmt.Sprint("other", i)
+		if pc.shardFor(k) == pc.shardFor(key) {
+			return k
+		}
+	}
 }
 
 // Retry-After
@@ -211,13 +257,13 @@ func BenchmarkPerClient(b *testing.B) {
 				pc.Allow(keys[i%n])
 				i++
 			}
-			if len(pc.clients) != n {
-				b.Fatalf("got %d clients, want %d", len(pc.clients), n)
+			if got := clientCount(pc); got != n {
+				b.Fatalf("got %d clients, want %d", got, n)
 			}
 		})
 	}
 
-	// All goroutines share pc.mu, so this shows lock contention.
+	// Goroutines only wait on each other when their keys share a shard.
 	b.Run("parallel", func(b *testing.B) {
 		pc, keys := benchPerClient(10_000)
 		b.RunParallel(func(pb *testing.PB) {

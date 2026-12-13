@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"sync"
 	"time"
 )
@@ -14,14 +15,25 @@ var (
 	ErrInvalidIdleTimeout = errors.New("traintracks: idle timeout must not be negative")
 )
 
+// numShards is how many shards a PerClient splits its clients into.
+const (
+	numShards = 64
+)
+
 // PerClient gives each client (IP, client ID, ...) its own Limiter.
 // Safe for concurrent use.
 type PerClient struct {
-	mu          sync.Mutex
-	clients     map[string]*clientEntry
+	shards      [numShards]shard
+	seed        maphash.Seed
 	newLimiter  func() Limiter
 	idleTimeout time.Duration
-	lastSweep   time.Time // when idle clients were last removed
+}
+
+// shard is one part of a PerClient's clients, with its own lock.
+type shard struct {
+	mu        sync.Mutex
+	clients   map[string]*clientEntry
+	lastSweep time.Time
 }
 
 // clientEntry is one client's limiter and when it last made a request.
@@ -33,6 +45,7 @@ type clientEntry struct {
 // PerClientConfig configures a PerClient.
 type PerClientConfig struct {
 	NewLimiter  func() Limiter // builds a fresh limiter for each new client
+	Capacity    int64          //Optional Client Limit to stop attackers [UNUSED]
 	IdleTimeout time.Duration  // forget clients idle this long; 0 = never
 }
 
@@ -57,27 +70,41 @@ func NewPerClient(config PerClientConfig) (*PerClient, error) {
 		return nil, err
 	}
 
-	return &PerClient{
-		clients:     make(map[string]*clientEntry),
+	pc := &PerClient{
+		seed:        maphash.MakeSeed(), // random per PerClient
 		newLimiter:  config.NewLimiter,
 		idleTimeout: config.IdleTimeout,
-		lastSweep:   time.Now(),
-	}, nil
+	}
+
+	now := time.Now()
+	for i := range pc.shards {
+		pc.shards[i].clients = make(map[string]*clientEntry)
+		pc.shards[i].lastSweep = now
+	}
+
+	return pc, nil
+}
+
+// shardFor returns the shard that holds key. A key always maps to the same shard.
+func (pc *PerClient) shardFor(key string) *shard {
+	h := maphash.String(pc.seed, key)
+	return &pc.shards[h%numShards]
 }
 
 // Allow reports whether the client identified by key may proceed.
 // A client seen for the first time gets a new Limiter.
 func (pc *PerClient) Allow(key string) bool {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
+	s := pc.shardFor(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	now := time.Now()
-	pc.sweep(now)
+	s.sweep(now, pc.idleTimeout)
 
-	e, ok := pc.clients[key]
+	e, ok := s.clients[key]
 	if !ok {
 		e = &clientEntry{limiter: pc.newLimiter()}
-		pc.clients[key] = e
+		s.clients[key] = e
 	}
 	e.lastSeen = now
 
@@ -88,10 +115,11 @@ func (pc *PerClient) Allow(key string) bool {
 // proceed, or 0 if now, if the client is unknown, or if its Limiter
 // doesn't implement RetryAfterer. Unlike Allow, it doesn't count as activity.
 func (pc *PerClient) RetryAfter(key string) time.Duration {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
+	s := pc.shardFor(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	e, ok := pc.clients[key]
+	e, ok := s.clients[key]
 	if !ok {
 		return 0
 	}
@@ -113,18 +141,19 @@ func (pc *PerClient) Decide(ctx context.Context, key string) (Decision, error) {
 	return Decision{RetryAfter: pc.RetryAfter(key)}, nil
 }
 
-// sweep removes clients idle for at least idleTimeout. It runs at most
-// once per idleTimeout, so a client may linger up to twice that long.
-// Caller must hold pc.mu.
-func (pc *PerClient) sweep(now time.Time) {
-	if pc.idleTimeout == 0 || now.Sub(pc.lastSweep) < pc.idleTimeout {
+// sweep removes this shard's clients idle for at least idleTimeout. It runs
+// at most once per idleTimeout, and only when a request reaches this shard,
+// so an idle client lingers until its shard sees traffic again.
+// Caller must hold s.mu.
+func (s *shard) sweep(now time.Time, idleTimeout time.Duration) {
+	if idleTimeout == 0 || now.Sub(s.lastSweep) < idleTimeout {
 		return
 	}
 
-	for key, e := range pc.clients {
-		if now.Sub(e.lastSeen) >= pc.idleTimeout {
-			delete(pc.clients, key) // safe while ranging
+	for key, e := range s.clients {
+		if now.Sub(e.lastSeen) >= idleTimeout {
+			delete(s.clients, key) // safe while ranging
 		}
 	}
-	pc.lastSweep = now
+	s.lastSweep = now
 }
