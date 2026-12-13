@@ -13,6 +13,7 @@ import (
 var (
 	ErrNilNewLimiter      = errors.New("traintracks: NewLimiter must not be nil")
 	ErrInvalidIdleTimeout = errors.New("traintracks: idle timeout must not be negative")
+	ErrInvalidMaxClients  = errors.New("traintracks: max clients must not be negative")
 )
 
 // numShards is how many shards a PerClient splits its clients into.
@@ -27,6 +28,7 @@ type PerClient struct {
 	seed        maphash.Seed
 	newLimiter  func() Limiter
 	idleTimeout time.Duration
+	maxPerShard int // 0 = no limit
 }
 
 // shard is one part of a PerClient's clients, with its own lock.
@@ -45,8 +47,8 @@ type clientEntry struct {
 // PerClientConfig configures a PerClient.
 type PerClientConfig struct {
 	NewLimiter  func() Limiter // builds a fresh limiter for each new client
-	Capacity    int64          //Optional Client Limit to stop attackers [UNUSED]
 	IdleTimeout time.Duration  // forget clients idle this long; 0 = never
+	MaxClients  int            // about the most clients kept at once; 0 = no limit
 }
 
 // Validate returns all problems with c joined into one error, or nil.
@@ -59,6 +61,10 @@ func (c PerClientConfig) Validate() error {
 
 	if c.IdleTimeout < 0 {
 		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidIdleTimeout, c.IdleTimeout))
+	}
+
+	if c.MaxClients < 0 {
+		errs = append(errs, fmt.Errorf("%w (got %d)", ErrInvalidMaxClients, c.MaxClients))
 	}
 
 	return errors.Join(errs...)
@@ -74,6 +80,7 @@ func NewPerClient(config PerClientConfig) (*PerClient, error) {
 		seed:        maphash.MakeSeed(), // random per PerClient
 		newLimiter:  config.NewLimiter,
 		idleTimeout: config.IdleTimeout,
+		maxPerShard: (config.MaxClients + numShards - 1) / numShards, // divide, rounding up
 	}
 
 	now := time.Now()
@@ -92,7 +99,8 @@ func (pc *PerClient) shardFor(key string) *shard {
 }
 
 // Allow reports whether the client identified by key may proceed.
-// A client seen for the first time gets a new Limiter.
+// A client seen for the first time gets a new Limiter, or is rejected
+// if its shard already holds its share of MaxClients.
 func (pc *PerClient) Allow(key string) bool {
 	s := pc.shardFor(key)
 	s.mu.Lock()
@@ -103,6 +111,9 @@ func (pc *PerClient) Allow(key string) bool {
 
 	e, ok := s.clients[key]
 	if !ok {
+		if pc.maxPerShard > 0 && len(s.clients) >= pc.maxPerShard {
+			return false // full: never evict, that would reset someone's limit
+		}
 		e = &clientEntry{limiter: pc.newLimiter()}
 		s.clients[key] = e
 	}

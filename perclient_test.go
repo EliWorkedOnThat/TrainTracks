@@ -27,7 +27,8 @@ func TestPerClientConfig(t *testing.T) {
 		{"valid", PerClientConfig{NewLimiter: onePerHour}, nil},
 		{"nil NewLimiter", PerClientConfig{}, []error{ErrNilNewLimiter}},
 		{"negative idle timeout", PerClientConfig{NewLimiter: onePerHour, IdleTimeout: -time.Second}, []error{ErrInvalidIdleTimeout}},
-		{"everything wrong", PerClientConfig{IdleTimeout: -time.Second}, []error{ErrNilNewLimiter, ErrInvalidIdleTimeout}},
+		{"negative max clients", PerClientConfig{NewLimiter: onePerHour, MaxClients: -1}, []error{ErrInvalidMaxClients}},
+		{"everything wrong", PerClientConfig{IdleTimeout: -time.Second, MaxClients: -1}, []error{ErrNilNewLimiter, ErrInvalidIdleTimeout, ErrInvalidMaxClients}},
 	}
 
 	for _, tt := range tests {
@@ -130,6 +131,53 @@ func TestPerClientSpreadsClientsAcrossShards(t *testing.T) {
 	}
 }
 
+// Max clients
+
+func TestPerClientMaxClientsRoundsUp(t *testing.T) {
+	tests := []struct{ max, perShard int }{
+		{0, 0}, {1, 1}, {64, 1}, {65, 2}, {100, 2}, {100_000, 1563},
+	}
+	for _, tt := range tests {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, MaxClients: tt.max}))
+		if pc.maxPerShard != tt.perShard {
+			t.Errorf("MaxClients %d: %d per shard, want %d", tt.max, pc.maxPerShard, tt.perShard)
+		}
+	}
+}
+
+func TestPerClientFullShardRejectsNewClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, MaxClients: 1})) // 1 per shard
+		pc.Allow("alice")
+
+		newcomer := sameShardKey(pc, "alice")
+		if pc.Allow(newcomer) {
+			t.Error("new client got in to a full shard")
+		}
+		if hasClient(pc, newcomer) {
+			t.Error("rejected client was stored")
+		}
+		if pc.Allow("alice") {
+			t.Error("alice's limit was reset") // she was evicted and came back fresh
+		}
+		if !pc.Allow(otherShardKey(pc, "alice")) {
+			t.Error("a client in another shard was rejected")
+		}
+	})
+}
+
+func TestPerClientIdleClientsFreeSpace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, MaxClients: 1, IdleTimeout: time.Minute}))
+		pc.Allow("alice")
+
+		time.Sleep(time.Minute)
+		if !pc.Allow(sameShardKey(pc, "alice")) {
+			t.Error("new client rejected after alice went idle")
+		}
+	})
+}
+
 // Shard helpers
 
 // clientCount returns how many clients pc holds across all shards.
@@ -151,6 +199,16 @@ func hasClient(pc *PerClient, key string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.clients[key]
 	return ok
+}
+
+// otherShardKey returns a key that lands in a different shard than key.
+func otherShardKey(pc *PerClient, key string) string {
+	for i := 0; ; i++ {
+		k := fmt.Sprint("other", i)
+		if pc.shardFor(k) != pc.shardFor(key) {
+			return k
+		}
+	}
 }
 
 // sameShardKey returns a key other than key that lands in key's shard.

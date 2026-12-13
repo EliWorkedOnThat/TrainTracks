@@ -152,6 +152,7 @@ Each algorithm limits a single stream of requests. To give every client its own 
 ```go
 pc, err := traintracks.NewPerClient(traintracks.PerClientConfig{
 	IdleTimeout: time.Hour, // forget clients idle this long (0 = never)
+	MaxClients:  100_000,   // about the most clients kept at once (0 = no limit)
 	NewLimiter: func() traintracks.Limiter {
 		l, _ := traintracks.NewSlidingWindowCounter(traintracks.SlidingWindowCounterConfig{
 			Window:   time.Minute,
@@ -170,6 +171,8 @@ pc.Allow("user_99") // a separate limit for user_99
 `IdleTimeout` removes clients that haven't made a request in that long, so memory doesn't grow forever. Cleanup runs during `Allow` at most once per `IdleTimeout`, so there's no background goroutine to stop. Clients are split into 64 shards that clean up separately, each when one of its own clients makes a request. A client may stay in memory for up to twice `IdleTimeout`, or longer if no other client in its shard makes a request.
 
 > **Set `IdleTimeout` at least as long as your limiter remembers**: the window length, the time to refill (or drain) the bucket fully, a full green + red cycle, or the cooldown, whichever is longest. A removed client starts again with a fresh limiter. If the timeout is shorter, a client can use up its limit, wait out the timeout, and get a full limit back early.
+
+`MaxClients` caps how many clients are kept in memory, so a flood of new keys (for example, an attacker making up IPs or API keys) can't use up your server's memory. Once it's reached, **new clients are rejected** until idle clients are cleaned up. Clients already known keep working normally. Nobody is pushed out to make room, because a pushed-out client would come back with a fresh, full limit. Each of the 64 shards holds its share of `MaxClients`, rounded up, so the real limit can be a little higher, and one shard can fill up before the total is reached. A rejected new client gets no `Retry-After`, since it has no limiter yet. Set `IdleTimeout` along with `MaxClients`, or a full shard stays full.
 
 > **Check your config.** `NewLimiter` can't return an error, so the example above ignores it. If the config were invalid, `l` would be nil and `Allow` would panic. Since the config is the same every time, create one limiter with it at startup and check the error there.
 
@@ -348,6 +351,7 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |
 | `ErrInvalidIdleTimeout` | `PerClientConfig.IdleTimeout` is negative |
+| `ErrInvalidMaxClients` | `PerClientConfig.MaxClients` is negative |
 | `ErrNilLimiter` | `MiddlewareConfig.Limiter` is nil |
 | `ErrNilKey` | `MiddlewareConfig.Key` is nil |
 | `ttredis.ErrNilClient` | The Redis client passed to a `ttredis` constructor is nil |
@@ -388,7 +392,7 @@ For how these were measured and how to run them yourself, see [BENCHMARKS.md](ht
 
 ## Known limitations
 
-- **`PerClient` keeps every client by default.** With `IdleTimeout` at 0, each new key adds a limiter that stays in memory. Set `IdleTimeout` for long-running servers.
+- **`PerClient` keeps every client by default.** With `IdleTimeout` and `MaxClients` at 0, each new key adds a limiter that stays in memory, and there is no upper limit. Set both for long-running servers.
 
 ## License
 
