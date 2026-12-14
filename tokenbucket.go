@@ -10,7 +10,7 @@ import (
 
 // Errors returned by NewTokenBucket for an invalid TokenBucketConfig. Check with errors.Is.
 var (
-	ErrInvalidCapacity          = errors.New("traintracks: capacity must be a finite number greater than 0")
+	ErrInvalidCapacity          = errors.New("traintracks: capacity must be a finite number not smaller than 1")
 	ErrInvalidRefillRate        = errors.New("traintracks: refill rate must be a finite number greater than 0")
 	ErrInvalidCooldown          = errors.New("traintracks: cooldown duration must not be negative")
 	ErrInvalidInitialTokenCount = errors.New("traintracks: initial token count must be between 0 and capacity")
@@ -39,7 +39,7 @@ type TokenBucketConfig struct {
 func (c TokenBucketConfig) Validate() error {
 	var errs []error
 
-	if !isFinite(c.Capacity) || c.Capacity <= 0 {
+	if !isFinite(c.Capacity) || c.Capacity < 1 {
 		errs = append(errs, fmt.Errorf("%w (got %g)", ErrInvalidCapacity, c.Capacity))
 	}
 	if !isFinite(c.RefillRate) || c.RefillRate <= 0 {

@@ -184,3 +184,25 @@ func BenchmarkSlidingWindowCounter(b *testing.B) {
 		},
 	)
 }
+
+// Fuzz
+
+func FuzzSlidingWindowCounter(f *testing.F) {
+	f.Add(int64(time.Minute), 3, uint8(20), int64(time.Second))              // normal
+	f.Add(int64(0), 0, uint8(1), int64(0))                                   // invalid
+	f.Add(int64(math.MaxInt64), math.MaxInt, uint8(5), int64(math.MaxInt64)) // extreme
+	f.Add(int64(1<<62), 1, uint8(5), int64(0))                               // 2*window overflows
+
+	f.Fuzz(func(t *testing.T, window int64, capacity int, requests uint8, gap int64) {
+		config := SlidingWindowCounterConfig{Window: time.Duration(window), Capacity: capacity}
+		swc, err := NewSlidingWindowCounter(config)
+		if (err == nil) != (swc != nil) {
+			t.Fatalf("%+v: got limiter %v and error %v", config, swc, err)
+		}
+		if err != nil {
+			return
+		}
+
+		fuzzLimiter(t, func() Limiter { return must(NewSlidingWindowCounter(config)) }, capacity, requests, gap)
+	})
+}

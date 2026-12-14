@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -118,6 +119,61 @@ func benchLimiter(b *testing.B, allowing, rejecting func() Limiter) {
 		})
 		if !l.Allow() {
 			b.Fatal("ran out during the benchmark: raise the limit")
+		}
+	})
+}
+
+// fuzzLimiter checks, on a fake clock, that a fresh limiter lets in at most
+// burst requests at once, and that RetryAfter tells the truth over requests
+// made gap apart: 0 means Allow succeeds right now, and after waiting what it
+// says, Allow succeeds. newLimiter runs inside the bubble.
+func fuzzLimiter(t *testing.T, newLimiter func() Limiter, burst int, requests uint8, gap int64) {
+	synctest.Test(t, func(t *testing.T) {
+		// No time passes here, so nothing can refill or expire.
+		if got := allowN(newLimiter(), min(burst, 1000)+1); got > burst {
+			t.Fatalf("allowed %d requests at once, want at most %d", got, burst)
+		}
+
+		// The fake clock crashes the runtime past ~260 years, so stop at 200.
+		budget := 200 * 365 * 24 * time.Hour
+		sleep := func(d time.Duration) bool {
+			if d > budget {
+				return false
+			}
+			time.Sleep(d)
+			budget -= max(d, 0)
+			return true
+		}
+
+		l := newLimiter()
+		for i := range int(requests) {
+			if !sleep(time.Duration(gap)) { // negative gap: no sleep
+				return
+			}
+
+			wait := l.(RetryAfterer).RetryAfter()
+			ok := l.Allow() // no time passes in between
+			if wait < 0 {
+				t.Fatalf("request %d: negative RetryAfter %s", i, wait)
+			}
+			if ok != (wait == 0) {
+				t.Fatalf("request %d: Allow=%v but RetryAfter was %s", i, ok, wait)
+			}
+			if ok {
+				continue
+			}
+
+			// Ask again: a rejection can change the wait (TokenBucket cooldown).
+			wait = l.(RetryAfterer).RetryAfter()
+			if wait <= 0 {
+				t.Fatalf("request %d: rejected but RetryAfter is then %s", i, wait)
+			}
+			if !sleep(wait) {
+				return
+			}
+			if !l.Allow() {
+				t.Fatalf("request %d: still rejected after waiting RetryAfter %s", i, wait)
+			}
 		}
 	})
 }

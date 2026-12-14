@@ -1,0 +1,5 @@
+go test fuzz v1
+int64(30)
+int(64)
+byte('\u0099')
+int64(-118)

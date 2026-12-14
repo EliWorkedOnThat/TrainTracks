@@ -341,12 +341,13 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 
 | Error | Cause |
 |---|---|
-| `ErrInvalidCapacity` | `Capacity` is 0 or less (or NaN/Inf for the token and leaky buckets) |
+| `ErrInvalidCapacity` | `Capacity` is less than 1 (or NaN/Inf for the token and leaky buckets) |
 | `ErrInvalidTimeframe` | `Timeframe` or `Window` is 0 or less |
 | `ErrInvalidRefillRate` | `RefillRate` is 0 or less, NaN, or Inf |
 | `ErrInvalidLeakRate` | `LeakRate` is 0 or less, NaN, or Inf |
 | `ErrInvalidGreenTime` | `GreenTime` is 0 or less |
 | `ErrInvalidRedTime` | `RedTime` is 0 or less |
+| `ErrInvalidCycle` | `GreenTime` + `RedTime` is longer than a `time.Duration` can hold (about 292 years) |
 | `ErrInvalidCooldown` | `CooldownDuration` is negative |
 | `ErrInvalidInitialTokenCount` | `InitialTokenCount` is below 0 or above `Capacity` |
 | `ErrNilNewLimiter` | `PerClientConfig.NewLimiter` is nil |

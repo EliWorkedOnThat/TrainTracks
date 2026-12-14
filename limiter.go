@@ -50,6 +50,11 @@ var (
 
 // secondsToWait converts a wait in seconds to a Duration, rounded up
 // plus 1ns so float rounding can't leave it just short of enough.
+// Waits too long for a Duration become the longest Duration.
 func secondsToWait(s float64) time.Duration {
-	return time.Duration(math.Ceil(s*float64(time.Second))) + 1
+	ns := math.Ceil(s * float64(time.Second))
+	if ns >= math.MaxInt64 { // converting would overflow
+		return math.MaxInt64
+	}
+	return time.Duration(ns) + 1
 }

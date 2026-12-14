@@ -17,6 +17,7 @@ func TestLeakyBucketConfig(t *testing.T) {
 	}{
 		{"valid", LeakyBucketConfig{Capacity: 5, LeakRate: 1}, nil},
 		{"zero capacity", LeakyBucketConfig{Capacity: 0, LeakRate: 1}, []error{ErrInvalidCapacity}},
+		{"capacity below 1", LeakyBucketConfig{Capacity: 0.5, LeakRate: 1}, []error{ErrInvalidCapacity}},
 		{"NaN capacity", LeakyBucketConfig{Capacity: math.NaN(), LeakRate: 1}, []error{ErrInvalidCapacity}},
 		{"zero leak rate", LeakyBucketConfig{Capacity: 5, LeakRate: 0}, []error{ErrInvalidLeakRate}},
 		{"infinite leak rate", LeakyBucketConfig{Capacity: 5, LeakRate: math.Inf(1)}, []error{ErrInvalidLeakRate}},
@@ -132,4 +133,25 @@ func BenchmarkLeakyBucket(b *testing.B) {
 			return lb
 		},
 	)
+}
+
+// Fuzz
+
+func FuzzLeakyBucket(f *testing.F) {
+	f.Add(1.0, 5.0, uint8(20), int64(time.Second/10))  // normal
+	f.Add(0.0, math.Inf(1), uint8(1), int64(0))        // invalid
+	f.Add(1e-300, math.MaxFloat64, uint8(5), int64(0)) // extreme
+
+	f.Fuzz(func(t *testing.T, rate, capacity float64, requests uint8, gap int64) {
+		config := LeakyBucketConfig{LeakRate: rate, Capacity: capacity}
+		lb, err := NewLeakyBucket(config)
+		if (err == nil) != (lb != nil) {
+			t.Fatalf("%+v: got limiter %v and error %v", config, lb, err)
+		}
+		if err != nil {
+			return
+		}
+
+		fuzzLimiter(t, func() Limiter { return must(NewLeakyBucket(config)) }, int(min(capacity, 1e6)), requests, gap)
+	})
 }

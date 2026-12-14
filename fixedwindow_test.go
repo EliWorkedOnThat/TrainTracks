@@ -167,3 +167,42 @@ func BenchmarkFixedWindow(b *testing.B) {
 		},
 	)
 }
+
+// Fuzzing
+
+func FuzzFixedWindow(f *testing.F) {
+	f.Add(int64(time.Minute), 3, uint8(20), int64(time.Second))              // normal
+	f.Add(int64(0), 0, uint8(1), int64(0))                                   // invalid
+	f.Add(int64(math.MaxInt64), math.MaxInt, uint8(5), int64(math.MaxInt64)) // extreme
+
+	f.Fuzz(func(t *testing.T, timeframe int64, capacity int, requests uint8, gap int64) {
+		config := FixedWindowConfig{
+			Timeframe: time.Duration(timeframe),
+			Capacity:  capacity,
+		}
+		fw, err := NewFixedWindow(config)
+
+		// Rule 1: error exactly when the config is invalid.
+		wantErr := timeframe <= 0 || capacity <= 0
+		if (err != nil) != wantErr {
+			t.Fatalf("timeframe=%d capacity=%d: err=%v, wantErr=%v", timeframe, capacity, err, wantErr)
+		}
+		if err != nil {
+			return // nothing more to check on an invalid config
+		}
+
+		// Rule 2: capacity is at least 1, so the first request always gets in.
+		if !fw.Allow() {
+			t.Fatalf("timeframe=%d capacity=%d: first Allow was false", timeframe, capacity)
+		}
+
+		// Rule 3: the wait is never negative and never longer than one window.
+		wait := fw.RetryAfter()
+		if wait < 0 || wait > time.Duration(timeframe) {
+			t.Fatalf("timeframe=%d capacity=%d: RetryAfter=%s", timeframe, capacity, wait)
+		}
+
+		// Rule 4: RetryAfter tells the truth over many requests.
+		fuzzLimiter(t, func() Limiter { return must(NewFixedWindow(config)) }, capacity, requests, gap)
+	})
+}

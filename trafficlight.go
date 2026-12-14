@@ -3,6 +3,7 @@ package traintracks
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -12,6 +13,7 @@ import (
 var (
 	ErrInvalidGreenTime = errors.New("traintracks: green time must be greater than 0")
 	ErrInvalidRedTime   = errors.New("traintracks: red time must be greater than 0")
+	ErrInvalidCycle     = errors.New("traintracks: green time + red time is too long")
 )
 
 // TrafficLight is a traffic light rate limiter: it allows up to capacity
@@ -45,6 +47,10 @@ func (c TrafficLightConfig) Validate() error {
 	}
 	if c.RedTime <= 0 {
 		errs = append(errs, fmt.Errorf("%w (got %s)", ErrInvalidRedTime, c.RedTime))
+	}
+	// Rearranged from GreenTime+RedTime > MaxInt64, which would overflow itself.
+	if c.GreenTime > 0 && c.RedTime > 0 && c.GreenTime > math.MaxInt64-c.RedTime {
+		errs = append(errs, fmt.Errorf("%w (got green %s, red %s)", ErrInvalidCycle, c.GreenTime, c.RedTime))
 	}
 
 	return errors.Join(errs...)

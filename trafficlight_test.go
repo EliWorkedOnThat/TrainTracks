@@ -19,6 +19,8 @@ func TestTrafficLightConfig(t *testing.T) {
 		{"zero capacity", TrafficLightConfig{Capacity: 0, GreenTime: time.Second, RedTime: time.Second}, []error{ErrInvalidCapacity}},
 		{"zero green time", TrafficLightConfig{Capacity: 1, GreenTime: 0, RedTime: time.Second}, []error{ErrInvalidGreenTime}},
 		{"negative red time", TrafficLightConfig{Capacity: 1, GreenTime: time.Second, RedTime: -time.Second}, []error{ErrInvalidRedTime}},
+		{"cycle overflows", TrafficLightConfig{Capacity: 1, GreenTime: math.MaxInt64, RedTime: 1}, []error{ErrInvalidCycle}},
+		{"longest cycle", TrafficLightConfig{Capacity: 1, GreenTime: math.MaxInt64 - 1, RedTime: 1}, nil},
 		{"everything wrong", TrafficLightConfig{}, []error{ErrInvalidCapacity, ErrInvalidGreenTime, ErrInvalidRedTime}},
 	}
 
@@ -185,4 +187,30 @@ func BenchmarkTrafficLight(b *testing.B) {
 			return tl
 		},
 	)
+}
+
+// Fuzz
+
+func FuzzTrafficLight(f *testing.F) {
+	f.Add(3, int64(time.Second), int64(time.Second), uint8(20), int64(time.Second/4))  // normal
+	f.Add(0, int64(0), int64(-1), uint8(1), int64(0))                                  // invalid
+	f.Add(math.MaxInt, int64(math.MaxInt64), int64(math.MaxInt64), uint8(5), int64(0)) // extreme
+	f.Add(1, int64(1<<62), int64(1<<62), uint8(5), int64(0))                           // green+red overflows
+
+	f.Fuzz(func(t *testing.T, capacity int, green, red int64, requests uint8, gap int64) {
+		config := TrafficLightConfig{
+			Capacity:  capacity,
+			GreenTime: time.Duration(green),
+			RedTime:   time.Duration(red),
+		}
+		tl, err := NewTrafficLight(config)
+		if (err == nil) != (tl != nil) {
+			t.Fatalf("%+v: got limiter %v and error %v", config, tl, err)
+		}
+		if err != nil {
+			return
+		}
+
+		fuzzLimiter(t, func() Limiter { return must(NewTrafficLight(config)) }, capacity, requests, gap)
+	})
 }

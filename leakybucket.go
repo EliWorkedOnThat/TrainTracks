@@ -30,7 +30,7 @@ type LeakyBucketConfig struct {
 func (c LeakyBucketConfig) Validate() error {
 	var errs []error
 
-	if !isFinite(c.Capacity) || c.Capacity <= 0 {
+	if !isFinite(c.Capacity) || c.Capacity < 1 {
 		errs = append(errs, fmt.Errorf("%w (got %g)", ErrInvalidCapacity, c.Capacity))
 	}
 	if !isFinite(c.LeakRate) || c.LeakRate <= 0 {

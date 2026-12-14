@@ -172,3 +172,24 @@ func BenchmarkSlidingWindow(b *testing.B) {
 		},
 	)
 }
+
+// Fuzz
+
+func FuzzSlidingWindow(f *testing.F) {
+	f.Add(int64(time.Minute), 3, uint8(20), int64(time.Second))              // normal
+	f.Add(int64(0), 0, uint8(1), int64(0))                                   // invalid
+	f.Add(int64(math.MaxInt64), math.MaxInt, uint8(5), int64(math.MaxInt64)) // extreme
+
+	f.Fuzz(func(t *testing.T, window int64, capacity int, requests uint8, gap int64) {
+		config := SlidingWindowConfig{Window: time.Duration(window), Capacity: capacity}
+		sw, err := NewSlidingWindow(config)
+		if (err == nil) != (sw != nil) {
+			t.Fatalf("%+v: got limiter %v and error %v", config, sw, err)
+		}
+		if err != nil {
+			return
+		}
+
+		fuzzLimiter(t, func() Limiter { return must(NewSlidingWindow(config)) }, capacity, requests, gap)
+	})
+}

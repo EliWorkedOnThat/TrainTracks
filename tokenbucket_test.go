@@ -19,6 +19,7 @@ func TestTokenBucketConfig(t *testing.T) {
 	}{
 		{"valid", func(c *TokenBucketConfig) {}, nil},
 		{"zero capacity", func(c *TokenBucketConfig) { c.Capacity = 0 }, []error{ErrInvalidCapacity}},
+		{"capacity below 1", func(c *TokenBucketConfig) { c.Capacity = 0.5 }, []error{ErrInvalidCapacity}},
 		{"NaN capacity", func(c *TokenBucketConfig) { c.Capacity = math.NaN() }, []error{ErrInvalidCapacity}},
 		{"infinite capacity", func(c *TokenBucketConfig) { c.Capacity = math.Inf(1) }, []error{ErrInvalidCapacity}},
 		{"zero refill rate", func(c *TokenBucketConfig) { c.RefillRate = 0 }, []error{ErrInvalidRefillRate}},
@@ -238,4 +239,32 @@ func BenchmarkTokenBucket(b *testing.B) {
 			}))
 		},
 	)
+}
+
+// Fuzz
+
+func FuzzTokenBucket(f *testing.F) {
+	f.Add(10.0, 1.0, int64(0), 10.0, uint8(20), int64(time.Second/10))            // normal
+	f.Add(5.0, 0.5, int64(time.Minute), 0.0, uint8(10), int64(time.Second))       // cooldown, starts empty
+	f.Add(0.0, math.NaN(), int64(-1), math.Inf(1), uint8(1), int64(0))            // invalid
+	f.Add(math.MaxFloat64, 1e-300, int64(math.MaxInt64), 1.0, uint8(5), int64(0)) // extreme
+	f.Add(0.5, 1.0, int64(0), 0.5, uint8(3), int64(time.Second))                  // capacity below 1
+
+	f.Fuzz(func(t *testing.T, capacity, rate float64, cooldown int64, initial float64, requests uint8, gap int64) {
+		config := TokenBucketConfig{
+			Capacity:          capacity,
+			RefillRate:        rate,
+			CooldownDuration:  time.Duration(cooldown),
+			InitialTokenCount: initial,
+		}
+		tb, err := NewTokenBucket(config)
+		if (err == nil) != (tb != nil) {
+			t.Fatalf("%+v: got limiter %v and error %v", config, tb, err)
+		}
+		if err != nil {
+			return
+		}
+
+		fuzzLimiter(t, func() Limiter { return must(NewTokenBucket(config)) }, int(min(initial, 1e6)), requests, gap)
+	})
 }
