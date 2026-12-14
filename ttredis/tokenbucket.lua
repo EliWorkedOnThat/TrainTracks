@@ -10,6 +10,19 @@ local rate = tonumber(ARGV[2]) / 1000000 -- tokens per µs
 local cooldown = tonumber(ARGV[3])
 local initial = tonumber(ARGV[4])
 
+-- Longest wait or TTL, in µs: 2^53 (~285 years) is exact as a float and fits
+-- a Go Duration. Tiny rates would otherwise give waits Redis can't take.
+local MAX_US = 9007199254740992
+
+-- µs until amount more tokens refill, at most MAX_US. A rate that rounded
+-- to 0 gives inf here, which is clamped too.
+local function wait_for(amount)
+  if amount <= 0 then
+    return 0
+  end
+  return math.min(amount / rate, MAX_US)
+end
+
 local t = redis.call("TIME")
 local now = tonumber(t[1]) * 1000000 + tonumber(t[2]) -- µs
 
@@ -38,8 +51,8 @@ end
 redis.call("HSET", key, "tokens", tokens, "last", last, "cooldown_until", cooldown_until)
 
 -- Forget it once the bucket is full and any cooldown is over.
-local full_in = (capacity - tokens) / rate
-redis.call("PEXPIRE", key, math.max(math.ceil(math.max(full_in, cooldown_until - now) / 1000), 1))
+local forget_in = math.min(math.max(wait_for(capacity - tokens), cooldown_until - now), MAX_US)
+redis.call("PEXPIRE", key, math.max(math.ceil(forget_in / 1000), 1))
 
 if allowed == 1 then
   return {1, 0}
@@ -48,6 +61,6 @@ end
 -- The longer of the cooldown and the time to refill one token (+1µs margin).
 local refill_wait = 0
 if tokens < 1 then
-  refill_wait = math.ceil((1 - tokens) / rate) + 1
+  refill_wait = math.ceil(wait_for(1 - tokens)) + 1
 end
 return {0, math.max(cooldown_until - now, refill_wait)}

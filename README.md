@@ -284,6 +284,8 @@ if !fw.Allow() {
 
 Your own `Limiter` can opt in by adding a `RetryAfter() time.Duration` method (the `RetryAfterer` interface). Without one, 429s are sent without the header.
 
+A wait too long for a `time.Duration` (about 292 years, for example from a very small refill rate) is capped at the longest `Duration` instead of overflowing.
+
 ## Redis: one limit across many servers
 
 The limiters above keep their counts in memory, so each copy of your app counts on its own: with 3 servers behind a load balancer, a client gets 3 times the limit. Package `ttredis` keeps the counts in Redis instead, so every server shares one limit per client.
@@ -325,6 +327,7 @@ How it differs from the in-memory limiters:
 - **Redis forgets idle clients on its own.** Each key expires once its state no longer matters, so there's no `IdleTimeout` to set.
 - **Windows start at each client's first request,** not when the limiter is created. For the token bucket, a client idle long enough to refill completely starts again with `InitialTokenCount`.
 - **The sliding window log stores one entry per allowed request,** so large capacities use more Redis memory than the other algorithms.
+- **Times are counted in microseconds,** using Redis's clock, so a wait is never more precise than 1µs. Waits are capped at about 285 years (2^53 µs, the largest whole number Lua's floats hold exactly).
 
 Each algorithm runs as a small Lua script inside Redis, so a decision is one round trip and can't be split by another server's request. Requires Redis 5 or newer. Works with `*redis.Client`, `*redis.ClusterClient` and `*redis.Ring`.
 

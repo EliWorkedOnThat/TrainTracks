@@ -1,6 +1,7 @@
 package ttredis
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -73,6 +74,41 @@ func TestRealRedis(t *testing.T) {
 				t.Error("denied after waiting RetryAfter")
 			}
 		})
+	}
+}
+
+// Tiny rates make waits too long for Redis or a Go Duration. The scripts
+// must clamp them: no error (which would fail open), a long positive wait,
+// and a key that still expires.
+func TestRealRedisTinyRates(t *testing.T) {
+	client := realRedis(t)
+
+	for _, rate := range []float64{1e-10, 1e-300, 5e-324} { // 5e-324 rounds to 0 per µs
+		builds := map[string]func(name string) (traintracks.KeyedLimiter, error){
+			"TokenBucket": func(n string) (traintracks.KeyedLimiter, error) {
+				return NewTokenBucket(client, n, traintracks.TokenBucketConfig{Capacity: 1, RefillRate: rate, InitialTokenCount: 1})
+			},
+			"LeakyBucket": func(n string) (traintracks.KeyedLimiter, error) {
+				return NewLeakyBucket(client, n, traintracks.LeakyBucketConfig{Capacity: 1, LeakRate: rate})
+			},
+		}
+		for algo, build := range builds {
+			t.Run(fmt.Sprintf("%s/%g", algo, rate), func(t *testing.T) {
+				name := "test-tiny-" + algo + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+				l := must(build(name))
+
+				if !decide(t, l, "alice").Allowed {
+					t.Fatal("first request denied")
+				}
+				d := decide(t, l, "alice")
+				if d.Allowed || d.RetryAfter < 100*365*24*time.Hour {
+					t.Fatalf("got %+v, want denied with RetryAfter over 100 years", d)
+				}
+				if ttl := client.PTTL(t.Context(), "traintracks:"+name+":alice").Val(); ttl <= 0 {
+					t.Errorf("key has no expiry (PTTL %s)", ttl)
+				}
+			})
+		}
 	}
 }
 

@@ -7,6 +7,19 @@ local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local rate = tonumber(ARGV[2]) / 1000000 -- drained per µs
 
+-- Longest wait or TTL, in µs: 2^53 (~285 years) is exact as a float and fits
+-- a Go Duration. Tiny rates would otherwise give waits Redis can't take.
+local MAX_US = 9007199254740992
+
+-- µs until amount more water drains, at most MAX_US. A rate that rounded
+-- to 0 gives inf here, which is clamped too.
+local function wait_for(amount)
+  if amount <= 0 then
+    return 0
+  end
+  return math.min(amount / rate, MAX_US)
+end
+
 local t = redis.call("TIME")
 local now = tonumber(t[1]) * 1000000 + tonumber(t[2]) -- µs
 
@@ -22,10 +35,10 @@ end
 
 -- One more unit would overflow: wait for the excess to drain (+1µs margin).
 if level + 1 > capacity then
-  return {0, math.ceil((level + 1 - capacity) / rate) + 1}
+  return {0, math.ceil(wait_for(level + 1 - capacity)) + 1}
 end
 
 level = level + 1
 redis.call("HSET", key, "level", level, "last", last)
-redis.call("PEXPIRE", key, math.ceil(level / rate / 1000)) -- forget it once empty
+redis.call("PEXPIRE", key, math.max(math.ceil(wait_for(level) / 1000), 1)) -- forget it once empty
 return {1, 0}

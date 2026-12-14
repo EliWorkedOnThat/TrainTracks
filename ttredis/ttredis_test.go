@@ -2,6 +2,7 @@ package ttredis
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -221,5 +222,23 @@ func TestNilClientAndEmptyName(t *testing.T) {
 			_, err := tc.build(nil, "")
 			checkErr(t, err, ErrNilClient, ErrEmptyName)
 		})
+	}
+}
+
+func TestFromMicros(t *testing.T) {
+	tests := []struct {
+		us   int64
+		want time.Duration
+	}{
+		{0, 0},
+		{1500, 1500 * time.Microsecond},
+		{math.MaxInt64 / 1000, math.MaxInt64 / 1000 * time.Microsecond}, // largest that fits
+		{math.MaxInt64/1000 + 1, math.MaxInt64},                         // would overflow
+		{math.MaxInt64, math.MaxInt64},
+	}
+	for _, tt := range tests {
+		if got := fromMicros(tt.us); got != tt.want {
+			t.Errorf("fromMicros(%d) = %d, want %d", tt.us, got, tt.want)
+		}
 	}
 }

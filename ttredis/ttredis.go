@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	traintracks "github.com/EliWorkedOnThat/TrainTracks"
@@ -76,8 +77,17 @@ func (l *limiter) decide(ctx context.Context, key string) (traintracks.Decision,
 
 	return traintracks.Decision{
 		Allowed:    reply[0] == 1,
-		RetryAfter: time.Duration(reply[1]) * time.Microsecond,
+		RetryAfter: fromMicros(reply[1]),
 	}, nil
+}
+
+// fromMicros converts a script's wait to a Duration. Waits too long for a
+// Duration (about 292 years) become the longest one instead of overflowing.
+func fromMicros(us int64) time.Duration {
+	if us > math.MaxInt64/int64(time.Microsecond) {
+		return math.MaxInt64
+	}
+	return time.Duration(us) * time.Microsecond
 }
 
 // micros converts d to whole microseconds for a script, at least 1.
