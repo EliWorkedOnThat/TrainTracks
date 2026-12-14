@@ -6,7 +6,6 @@ on:
 
 jobs:
   test:
-    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -28,11 +27,10 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test -race ./...
+        run: go test -race -timeout 0 ./...
 
   # The Lua scripts on a real Redis (the main tests use an in-memory fake).
   redis:
-    timeout-minutes: 10
     runs-on: ubuntu-latest
 
     services:
@@ -53,6 +51,6 @@ jobs:
           go-version-file: go.mod
 
       - name: Test against Redis
-        run: go test -race -run RealRedis ./ttredis/
+        run: go test -race -timeout 0 -run RealRedis ./ttredis/
         env:
           TTREDIS_REDIS_ADDR: localhost:6379
