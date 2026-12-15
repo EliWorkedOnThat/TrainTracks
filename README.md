@@ -323,7 +323,7 @@ How it differs from the in-memory limiters:
 
 - **One limiter handles every client.** Pass the client's key to `Decide`; there's no `PerClient` to set up.
 - **`Decide` returns an error,** because Redis can be down or slow. Use `ctx` to set how long to wait for it.
-- **The name keeps limiters apart.** Keys are stored as `traintracks:<name>:<key>`, so two limiters with different names never share counts. Give each limiter its own name, and don't reuse a name for a different algorithm.
+- **The name keeps limiters apart.** Keys are stored as `traintracks:<name>:<key>`, so two limiters with different names never share counts. Give each limiter its own name, and don't reuse a name for a different algorithm. Names can't contain `:`, because then `"api"` with the key `"login:x"` and `"api:login"` with the key `"x"` would share one Redis key. Use `-` or `.` instead (`"api-login"`).
 - **Redis forgets idle clients on its own.** Each key expires once its state no longer matters, so there's no `IdleTimeout` to set.
 - **Windows start at each client's first request,** not when the limiter is created. For the token bucket, a client idle long enough to refill completely starts again with `InitialTokenCount`.
 - **The sliding window log stores one entry per allowed request,** so large capacities use more Redis memory than the other algorithms.
@@ -360,6 +360,7 @@ if errors.Is(err, traintracks.ErrInvalidCapacity) {
 | `ErrNilKey` | `MiddlewareConfig.Key` is nil |
 | `ttredis.ErrNilClient` | The Redis client passed to a `ttredis` constructor is nil |
 | `ttredis.ErrEmptyName` | The name passed to a `ttredis` constructor is empty |
+| `ttredis.ErrColonInName` | The name passed to a `ttredis` constructor contains `:` |
 
 ## Performance
 

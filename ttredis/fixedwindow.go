@@ -24,7 +24,7 @@ type FixedWindow struct {
 
 // NewFixedWindow returns a FixedWindow that stores its state in client, under keys
 // starting with "traintracks:<name>:", or an error if any input is invalid.
-// Give each limiter its own name.
+// Give each limiter its own name; it must not contain ":".
 func NewFixedWindow(client redis.Scripter, name string, config traintracks.FixedWindowConfig) (*FixedWindow, error) {
 	l, err := newLimiter(client, name, fixedWindowScript, config.Capacity, micros(config.Timeframe))
 	if err := errors.Join(config.Validate(), err); err != nil {

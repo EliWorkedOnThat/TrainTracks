@@ -23,7 +23,7 @@ type SlidingWindowCounter struct {
 
 // NewSlidingWindowCounter returns a SlidingWindowCounter that stores its state in client, under keys
 // starting with "traintracks:<name>:", or an error if any input is invalid.
-// Give each limiter its own name.
+// Give each limiter its own name; it must not contain ":".
 func NewSlidingWindowCounter(client redis.Scripter, name string, config traintracks.SlidingWindowCounterConfig) (*SlidingWindowCounter, error) {
 	l, err := newLimiter(client, name, slidingWindowCounterScript, config.Capacity, micros(config.Window))
 	if err := errors.Join(config.Validate(), err); err != nil {

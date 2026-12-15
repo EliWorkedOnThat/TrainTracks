@@ -24,7 +24,7 @@ type TokenBucket struct {
 
 // NewTokenBucket returns a TokenBucket that stores its state in client, under keys
 // starting with "traintracks:<name>:", or an error if any input is invalid.
-// Give each limiter its own name.
+// Give each limiter its own name; it must not contain ":".
 func NewTokenBucket(client redis.Scripter, name string, config traintracks.TokenBucketConfig) (*TokenBucket, error) {
 	l, err := newLimiter(client, name, tokenBucketScript, config.Capacity, config.RefillRate, config.CooldownDuration.Microseconds(), config.InitialTokenCount)
 	if err := errors.Join(config.Validate(), err); err != nil {

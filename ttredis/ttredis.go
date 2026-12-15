@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	traintracks "github.com/EliWorkedOnThat/TrainTracks"
@@ -20,8 +21,9 @@ import (
 // Errors returned by the constructors. Config errors come from package
 // traintracks (ErrInvalidCapacity, ...). Check with errors.Is.
 var (
-	ErrNilClient = errors.New("ttredis: client must not be nil")
-	ErrEmptyName = errors.New("ttredis: name must not be empty")
+	ErrNilClient   = errors.New("ttredis: client must not be nil")
+	ErrEmptyName   = errors.New("ttredis: name must not be empty")
+	ErrColonInName = errors.New("ttredis: name must not contain ':'")
 )
 
 // Compile-time checks that each limiter satisfies traintracks.KeyedLimiter.
@@ -52,6 +54,12 @@ func newLimiter(client redis.Scripter, name string, script *redis.Script, args .
 	if name == "" {
 		errs = append(errs, ErrEmptyName)
 	}
+	// A colon would let two names build the same key:
+	// "api" + "login:x" and "api:login" + "x".
+	if strings.Contains(name, ":") {
+		errs = append(errs, ErrColonInName)
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return limiter{}, err
 	}

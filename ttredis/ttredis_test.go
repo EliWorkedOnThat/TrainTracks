@@ -225,6 +225,16 @@ func TestNilClientAndEmptyName(t *testing.T) {
 	}
 }
 
+func TestColonInName(t *testing.T) {
+	for _, tc := range limiters {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFakeRedis(t)
+			_, err := tc.build(r.client, "api:login")
+			checkErr(t, err, ErrColonInName)
+		})
+	}
+}
+
 func TestFromMicros(t *testing.T) {
 	tests := []struct {
 		us   int64

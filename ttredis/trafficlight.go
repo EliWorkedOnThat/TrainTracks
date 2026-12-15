@@ -23,7 +23,7 @@ type TrafficLight struct {
 
 // NewTrafficLight returns a TrafficLight that stores its state in client, under keys
 // starting with "traintracks:<name>:", or an error if any input is invalid.
-// Give each limiter its own name.
+// Give each limiter its own name; it must not contain ":".
 func NewTrafficLight(client redis.Scripter, name string, config traintracks.TrafficLightConfig) (*TrafficLight, error) {
 	l, err := newLimiter(client, name, trafficLightScript, config.Capacity, micros(config.GreenTime), micros(config.RedTime))
 	if err := errors.Join(config.Validate(), err); err != nil {
