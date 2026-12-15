@@ -204,7 +204,7 @@ Key: traintracks.ByHeader("X-API-Key"),
 
 | Key function | Keys requests by |
 |---|---|
-| `ByIP` | The caller's IP address (from `r.RemoteAddr`, port removed) |
+| `ByIP` | The caller's IP address, from `r.RemoteAddr` (`ip:port` or a bare IP). Anything that isn't an IP gives no key |
 | `ByHeader(name)` | The value of the named header |
 
 Any function with the signature `func(*http.Request) (string, bool)` is a `KeyFunc`, so you can write your own. For example, you could read the user ID your auth middleware stored in the request context. Return `false` when there's no key.

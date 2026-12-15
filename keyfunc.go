@@ -1,20 +1,27 @@
 package traintracks
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 )
 
 // KeyFunc returns the key identifying who sent r, or false if there is none.
 type KeyFunc func(r *http.Request) (string, bool)
 
-// ByIP keys requests by the callers IP address.
+// ByIP keys requests by the caller's IP address. RemoteAddr may be
+// "ip:port", as Go's server sets it, or a bare IP, as some proxy
+// middleware sets it. Anything that isn't an IP gives no key.
 func ByIP(r *http.Request) (string, bool) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip, err := netip.ParseAddr(r.RemoteAddr)
 	if err != nil {
-		return "", false
+		ap, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil {
+			return "", false
+		}
+		ip = ap.Addr()
 	}
-	return host, true
+	// One spelling per address: "::1" for "0:0::1", "1.2.3.4" for "::ffff:1.2.3.4".
+	return ip.Unmap().String(), true
 }
 
 // ByHeader keys requests by the value of the named header.

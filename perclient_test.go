@@ -333,3 +333,39 @@ func BenchmarkPerClient(b *testing.B) {
 		})
 	})
 }
+
+// Fuzzing
+
+func FuzzPerClient(f *testing.F) {
+	f.Add("alice", "bob", uint8(0))
+	f.Add("alice", "alice", uint8(1))
+	f.Add("", "\x00", uint8(64))
+
+	f.Fuzz(func(t *testing.T, a, b string, maxClients uint8) {
+		pc := must(NewPerClient(PerClientConfig{NewLimiter: onePerHour, MaxClients: int(maxClients)}))
+
+		// Rule 1: a new client always gets its first request in.
+		if !pc.Allow(a) {
+			t.Fatalf("key %q: first request rejected", a)
+		}
+		// Rule 2: the same key shares one limit.
+		if pc.Allow(a) {
+			t.Fatalf("key %q: second request allowed", a)
+		}
+		if pc.RetryAfter(a) <= 0 {
+			t.Fatalf("key %q: blocked but RetryAfter is 0", a)
+		}
+		if a == b {
+			return
+		}
+
+		// Rule 3: a different key has its own limit, unless its shard is full.
+		full := pc.maxPerShard == 1 && pc.shardFor(a) == pc.shardFor(b)
+		if got := pc.Allow(b); got == full {
+			t.Fatalf("keys %q, %q (shard full=%v): second key allowed=%v", a, b, full, got)
+		}
+		if n := clientCount(pc); n > 2 {
+			t.Fatalf("holding %d clients after 2 keys", n)
+		}
+	})
+}
