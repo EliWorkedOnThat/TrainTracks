@@ -13,12 +13,15 @@ func TestByIP(t *testing.T) {
 		wantOK     bool
 	}{
 		{"203.0.113.7:5678", "203.0.113.7", true},
-		{"[::1]:8080", "::1", true},
+		{"[::1]:8080", "::/64", true},
 		{"203.0.113.7", "203.0.113.7", true}, // bare IP, as proxy middleware sets it
-		{"::1", "::1", true},
-		{"[fe80::1%eth0]:80", "fe80::1%eth0", true},
-		{"[0:0:0:0:0:0:0:1]:80", "::1", true},    // one spelling per address
-		{"[::ffff:1.2.3.4]:80", "1.2.3.4", true}, // IPv4 written as IPv6
+		{"::1", "::/64", true},
+		{"[2001:db8:1:2::1]:80", "2001:db8:1:2::/64", true},
+		{"[2001:db8:1:2:a:b:c:d]:80", "2001:db8:1:2::/64", true}, // same /64, same key
+		{"[2001:db8:1:3::1]:80", "2001:db8:1:3::/64", true},      // next /64, own key
+		{"[fe80::1%eth0]:80", "fe80::/64", true},                 // zone dropped
+		{"[0:0:0:0:0:0:0:1]:80", "::/64", true},                  // one spelling per address
+		{"[::ffff:1.2.3.4]:80", "1.2.3.4", true},                 // IPv4 written as IPv6
 		{"", "", false},
 		{":80", "", false}, // no IP
 		{"evil.com:80", "", false},
@@ -75,6 +78,7 @@ func FuzzByIP(f *testing.F) {
 	f.Add("203.0.113.7:5678")
 	f.Add("[::1]:8080")
 	f.Add("203.0.113.7")
+	f.Add("[2001:db8:1:2:a:b:c:d]:80")
 
 	f.Fuzz(func(t *testing.T, remoteAddr string) {
 		r := httptest.NewRequest("GET", "/", nil)
@@ -85,14 +89,20 @@ func FuzzByIP(f *testing.F) {
 			return
 		}
 
-		// A key must be an IP in its one standard spelling,
-		// so one caller can't get many keys or share one with others.
-		ip, err := netip.ParseAddr(key)
-		if err != nil {
-			t.Fatalf("RemoteAddr %q: key %q is not an IP", remoteAddr, key)
+		// A key must be an IPv4 address or an IPv6 /64, in its one standard
+		// spelling, so one caller can't get many keys or share one with others.
+		if ip, err := netip.ParseAddr(key); err == nil {
+			if !ip.Is4() || ip.String() != key {
+				t.Fatalf("RemoteAddr %q: key %q, want an IPv4 address in standard form", remoteAddr, key)
+			}
+			return
 		}
-		if want := ip.Unmap().String(); key != want {
-			t.Fatalf("RemoteAddr %q: key %q, want %q", remoteAddr, key, want)
+		p, err := netip.ParsePrefix(key)
+		if err != nil {
+			t.Fatalf("RemoteAddr %q: key %q is neither an IP nor a prefix", remoteAddr, key)
+		}
+		if !p.Addr().Is6() || p.Bits() != 64 || p.Masked().String() != key {
+			t.Fatalf("RemoteAddr %q: key %q, want an IPv6 /64 in standard form", remoteAddr, key)
 		}
 	})
 }

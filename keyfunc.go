@@ -13,6 +13,7 @@ type KeyFunc func(r *http.Request) (string, bool)
 // ByIP keys requests by the caller's IP address. RemoteAddr may be
 // "ip:port", as Go's server sets it, or a bare IP, as some proxy
 // middleware sets it. Anything that isn't an IP gives no key.
+// IPv6 callers are keyed by their /64, the block one customer gets.
 func ByIP(r *http.Request) (string, bool) {
 	ip, err := netip.ParseAddr(r.RemoteAddr)
 	if err != nil {
@@ -22,8 +23,17 @@ func ByIP(r *http.Request) (string, bool) {
 		}
 		ip = ap.Addr()
 	}
-	// One spelling per address: "::1" for "0:0::1", "1.2.3.4" for "::ffff:1.2.3.4".
-	return ip.Unmap().String(), true
+
+	// "1.2.3.4" for "::ffff:1.2.3.4", so IPv4 isn't mistaken for IPv6 below.
+	ip = ip.Unmap()
+	if ip.Is6() {
+		p, err := ip.Prefix(64)
+		if err != nil {
+			return "", false // can't happen: 64 bits always fits in IPv6
+		}
+		return p.String(), true // e.g. "2001:db8:1:2::/64"
+	}
+	return ip.String(), true
 }
 
 // ByHeader keys requests by the value of the named header. The value is
