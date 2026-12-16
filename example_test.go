@@ -159,7 +159,7 @@ func ExampleByHeader() {
 	k, ok = key(httptest.NewRequest("GET", "/", nil)) // no header: no key
 	fmt.Printf("%q %v\n", k, ok)
 	// Output:
-	// "abc123" true
+	// "6ca13d52ca70c883e0f0" true
 	// "" false
 }
 

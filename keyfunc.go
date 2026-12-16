@@ -1,6 +1,8 @@
 package traintracks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
 )
@@ -24,13 +26,16 @@ func ByIP(r *http.Request) (string, bool) {
 	return ip.Unmap().String(), true
 }
 
-// ByHeader keys requests by the value of the named header.
+// ByHeader keys requests by the value of the named header. The value is
+// hashed (SHA-256, first 10 bytes, hex), so every key is 20 characters
+// however long the header is.
 func ByHeader(name string) KeyFunc {
 	return func(r *http.Request) (string, bool) {
 		v := r.Header.Get(name)
 		if v == "" {
 			return "", false
 		}
-		return v, true
+		sum := sha256.Sum256([]byte(v))
+		return hex.EncodeToString(sum[:10]), true
 	}
 }
